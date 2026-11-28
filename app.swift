@@ -39,10 +39,30 @@ enum Action: CaseIterable {
     let sampler = NSColorSampler()
     var samplerSession = 0
     var interactive = false        // a crosshair or window picker of screencapture is up
-    var recorder: Recorder?
-    var recordingStarted = Date()
-    var starting = false
+    private enum RecordingState {
+        case idle
+        case starting(generation: UInt64, task: Task<Void, Never>)
+        case recording(recorder: Recorder, started: Date, generation: UInt64)
+        case stopping(task: Task<Void, Never>)
+    }
+
+    private enum MicProbe: Sendable {
+        case noDevice
+        case authorized(String)
+        case notDetermined(String)
+        case denied
+    }
+
+    private var recordingState: RecordingState = .idle
+    private var recordingGeneration: UInt64 = 0
+    private var systemStoppedGeneration: UInt64 = 0
+    private var terminating = false
     var window: AppWindow?
+
+    private var isRecording: Bool {
+        if case .recording = recordingState { return true }
+        return false
+    }
 
     init(pasteboard: NSPasteboard) {
         clipboard = Clipboard(pasteboard)
@@ -74,9 +94,29 @@ enum Action: CaseIterable {
 
     // Quit while recording: the file is finished and delivered first.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard recorder != nil else { return .terminateNow }
-        Task { await stopRecording(); NSApp.reply(toApplicationShouldTerminate: true) }
-        return .terminateLater
+        switch recordingState {
+        case .idle:
+            return .terminateNow
+        case .recording(let r, let started, _):
+            terminating = true
+            let task = beginStopping(r, started: started)
+            Task { await task.value; NSApp.reply(toApplicationShouldTerminate: true) }
+            return .terminateLater
+        case .stopping(let task):
+            terminating = true
+            Task { await task.value; NSApp.reply(toApplicationShouldTerminate: true) }
+            return .terminateLater
+        case .starting(_, let startTask):
+            terminating = true
+            Task {
+                await startTask.value
+                if case .stopping(let stopTask) = self.recordingState {
+                    await stopTask.value
+                }
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
+            return .terminateLater
+        }
     }
 
     func run(_ a: Action) {
@@ -109,13 +149,33 @@ enum Action: CaseIterable {
         return false
     }
 
-    /// The microphone for a recording: macOS's question the first time; nil records the Mac's sound only.
-    func microphone() async -> AVCaptureDevice?? {
-        guard let device = AVCaptureDevice.default(for: .audio) else { return .some(nil) }   // a Mac without one
-        switch AVCaptureDevice.authorizationStatus(for: .audio) {
-        case .authorized: return device
-        case .notDetermined: return await AVCaptureDevice.requestAccess(for: .audio) ? device : .some(nil)
-        default:
+    private nonisolated static func probeMicrophone() async -> MicProbe {
+        await withCheckedContinuation { c in
+            DispatchQueue.global(qos: .userInitiated).async {
+                guard let device = AVCaptureDevice.default(for: .audio) else {
+                    c.resume(returning: .noDevice)
+                    return
+                }
+                let id = device.uniqueID
+                switch AVCaptureDevice.authorizationStatus(for: .audio) {
+                case .authorized: c.resume(returning: .authorized(id))
+                case .notDetermined: c.resume(returning: .notDetermined(id))
+                default: c.resume(returning: .denied)
+                }
+            }
+        }
+    }
+
+    /// The microphone for a recording: macOS's question the first time; `.some(nil)` records the Mac's sound only,
+    /// `nil` cancels the recording. CoreMediaIO's device scan runs off the main thread.
+    func microphone() async -> String?? {
+        switch await Self.probeMicrophone() {
+        case .noDevice: return .some(nil)   // a Mac without one
+        case .authorized(let id): return .some(id)
+        case .notDetermined(let id):
+            let granted = await AVCaptureDevice.requestAccess(for: .audio)
+            return .some(granted ? id : nil)
+        case .denied:
             switch alert(String(format: L("%@ needs microphone access"), appName), L("Privacy & Security > Microphone"),
                          [L("Open System Settings"), L("Record Without Microphone"), L("Cancel")]) {
             case 0: NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")!); return nil
@@ -153,7 +213,7 @@ enum Action: CaseIterable {
             guard taken else { return }   // Esc
             do {
                 try place(temp, .shot, date: Date(), ext: "png")
-                if recorder == nil { AudioServicesPlaySystemSound(shutter) }
+                if !isRecording { AudioServicesPlaySystemSound(shutter) }
             } catch {
                 try? FileManager.default.removeItem(at: temp)
                 report("\(appName): \(L("The screenshot was not saved"))", "\(error)")
@@ -172,39 +232,81 @@ enum Action: CaseIterable {
     // MARK: recording
 
     func toggleRecording() {
-        guard !alertOpen, !starting else { return }
-        if recorder != nil { Task { await stopRecording() }; return }
-        guard screenAllowed() else { return }
-        starting = true
-        Task {
-            defer { starting = false }
-            guard let mic = await microphone() else { return }   // the person chose Cancel or Settings
-            let temp = FileManager.default.temporaryDirectory.appendingPathComponent("pixlift-\(UUID().uuidString).mp4")
-            do {
-                let r = try Recorder(file: temp)
-                r.stoppedBySystem = { [weak self] in Task { await self?.stopRecording() } }
-                recordingStarted = Date()
-                try await r.start(display: displayUnderPointer().id, microphone: mic)
-                recorder = r
-                // macOS stopped the stream before start() returned: its stoppedBySystem found no recorder yet.
-                if r.streamEnded { await stopRecording() }
-            } catch {
-                try? FileManager.default.removeItem(at: temp)
+        guard !alertOpen, !terminating else { return }
+        switch recordingState {
+        case .idle:
+            guard screenAllowed() else { return }
+            recordingGeneration += 1
+            let gen = recordingGeneration
+            let task = Task { await self.startRecording(generation: gen) }
+            recordingState = .starting(generation: gen, task: task)
+        case .recording(let r, let started, _):
+            beginStopping(r, started: started)
+        case .starting, .stopping:
+            return
+        }
+    }
+
+    private func startRecording(generation: UInt64) async {
+        guard let micID = await microphone() else {
+            if case .starting(generation, _) = recordingState { recordingState = .idle }
+            return
+        }
+        if terminating {
+            if case .starting(generation, _) = recordingState { recordingState = .idle }
+            return
+        }
+        let display = displayUnderPointer()
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("pixlift-\(UUID().uuidString).mp4")
+        let started = Date()
+        let recorder = Recorder(file: temp) { [weak self] in
+            Task { @MainActor in self?.handleSystemStop(generation: generation) }
+        }
+        do {
+            let endedEarly = try await recorder.start(display: display.id, maxFPS: display.maxFPS, microphoneID: micID)
+            if endedEarly || terminating || systemStoppedGeneration == generation {
+                let stopTask = beginStopping(recorder, started: started)
+                await stopTask.value
+            } else {
+                recordingState = .recording(recorder: recorder, started: started, generation: generation)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: temp)
+            if case .starting(generation, _) = recordingState { recordingState = .idle }
+            if !terminating {
                 report("\(appName): \(L("The recording did not start"))", "\(error)")
             }
         }
     }
 
-    func stopRecording() async {
-        guard let r = recorder else { return }
-        recorder = nil
-        let started = recordingStarted   // a new recording may start during the await below and set its own
+    private func handleSystemStop(generation: UInt64) {
+        switch recordingState {
+        case .starting(let current, _) where current == generation:
+            systemStoppedGeneration = generation
+        case .recording(let r, let started, let current) where current == generation:
+            beginStopping(r, started: started)
+        default:
+            break
+        }
+    }
+
+    @discardableResult
+    private func beginStopping(_ recorder: Recorder, started: Date) -> Task<Void, Never> {
+        let task = Task { await self.finishRecording(recorder, started: started) }
+        recordingState = .stopping(task: task)
+        return task
+    }
+
+    private func finishRecording(_ recorder: Recorder, started: Date) async {
+        defer { recordingState = .idle }
         do {
-            try await r.stop()
-            try place(r.file, .video, date: started, ext: "mp4")
+            try await recorder.stop()
+            try place(recorder.file, .video, date: started, ext: "mp4")
         } catch {
-            try? FileManager.default.removeItem(at: r.file)
-            report("\(appName): \(L("The recording was not saved"))", "\(error)")
+            try? FileManager.default.removeItem(at: recorder.file)
+            if !terminating {
+                report("\(appName): \(L("The recording was not saved"))", "\(error)")
+            }
         }
     }
 

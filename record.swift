@@ -15,7 +15,7 @@
 // - All three sources run on the host clock, so their timestamps place them on one time line.
 
 import AVFoundation
-import ScreenCaptureKit
+@preconcurrency import ScreenCaptureKit
 
 /// Sums sound from several sources by their timestamps into one 48 kHz stereo stream.
 /// A source's buffers follow each other without gaps or overlaps; a timestamp more than 50 ms off the
@@ -122,170 +122,296 @@ final class Mixer {
 }
 
 /// Facts about one recording, for tests and errors.
-struct RecordingStats {
+struct RecordingStats: Sendable {
     var framesIn = 0, framesWritten = 0, systemBuffers = 0, micBuffers = 0
 }
 
-final class Recorder: NSObject, SCStreamOutput, SCStreamDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
+/// Off-main-thread handle to one screen recording. All AVFoundation / CoreMediaIO / AVAssetWriter
+/// creation, sample handling, stop, and deallocation happen on `queue` so the main thread never
+/// blocks on AudioComponentRegistrar, AVAssetWriter teardown, or AVCaptureSession.
+final class Recorder: @unchecked Sendable {   // all mutable state (core, lastStats) is accessed exclusively on serial `queue`
     let file: URL
-    let queue = DispatchQueue(label: "recorder")   // every sample is handled here, in order
-    private var stream: SCStream?
-    private var mic: AVCaptureSession?
-    private let writer: AVAssetWriter
-    private var video: AVAssetWriterInput!
-    private let audio: AVAssetWriterInput
-    private var mixer: Mixer?
-    private var pending: [CMSampleBuffer] = []
-    private var stopping = false
-    private(set) var stats = RecordingStats()
-    var failure: Error?
-    /// Called on the main queue when the stream stops by itself (the person stopped it from macOS's menu, a display went away).
-    var stoppedBySystem: (() -> Void)?
-    /// Set on the main queue just before stoppedBySystem: a stop that came while start() was still finishing is seen by the
-    /// caller after start() returns, so the microphone does not go on alone (security pass 2026-11-14).
-    var streamEnded = false
+    private let queue = DispatchQueue(label: "com.geragaraza.pixlift.recorder")
+    private let onSystemStop: (@Sendable () -> Void)?
+    // Accessed exclusively on `queue`.
+    private var core: Core?
+    private var lastStats = RecordingStats()
 
-    init(file: URL) throws {
+    init(file: URL, stoppedBySystem: (@Sendable () -> Void)? = nil) {
         self.file = file
-        writer = try AVAssetWriter(outputURL: file, fileType: .mp4)
-        audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
-            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: Mixer.rate, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 192_000])
-        audio.expectsMediaDataInRealTime = true
-        super.init()
+        self.onSystemStop = stoppedBySystem
     }
 
-    /// Starts recording a whole display; `microphone` nil records the Mac's sound only.
-    func start(display id: CGDirectDisplayID, microphone: AVCaptureDevice?) async throws {
+    deinit {
+        if let c = core {
+            queue.async { _ = c }
+        }
+    }
+
+    var stats: RecordingStats {
+        queue.sync { core?.stats ?? lastStats }
+    }
+
+    /// Starts recording a whole display; `microphoneID` nil records the Mac's sound only.
+    /// Returns `true` if macOS already stopped the stream while start was finishing.
+    @discardableResult
+    func start(display id: CGDirectDisplayID, maxFPS: Int = 60, microphoneID: String? = nil) async throws -> Bool {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first(where: { $0.displayID == id }) ?? content.displays.first else {
             throw NSError(domain: "Pixlift", code: 1, userInfo: [NSLocalizedDescriptionKey: "No display to record"])
         }
-        let filter = SCContentFilter(display: display, excludingWindows: [])
         // The display's backing pixels in its current mode (3456 x 2234 here): what a screenshot of it has.
         let mode = CGDisplayCopyDisplayMode(display.displayID)
-        let width = mode?.pixelWidth ?? display.width * 2, height = mode?.pixelHeight ?? display.height * 2
-        let hz = NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id }?.maximumFramesPerSecond ?? 60
+        let width = mode?.pixelWidth ?? display.width * 2
+        let height = mode?.pixelHeight ?? display.height * 2
+        let hz = max(maxFPS, 30)
 
-        let c = SCStreamConfiguration()
-        c.width = width; c.height = height
-        c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(hz, 30)))
-        c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange   // what the encoder takes, no conversion
-        c.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
-        c.colorSpaceName = CGColorSpace.sRGB                              // bt709 primaries, as macOS's own recording
-        c.showsCursor = true
-        c.queueDepth = 8
-        c.capturesAudio = true
-        c.sampleRate = Int(Mixer.rate); c.channelCount = 2
-        c.excludesCurrentProcessAudio = true
-
-        // About 2x macOS's own (5-10 Mbit/s at 3456 x 2234), scaled by the number of pixels.
-        let bitRate = max(4_000_000, Int(Double(width * height) * 2.6))
-        video = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
-            AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                                        AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
-                                        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2],
-            AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: bitRate,
-                                              AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
-                                              AVVideoExpectedSourceFrameRateKey: hz,
-                                              AVVideoMaxKeyFrameIntervalDurationKey: 2]])
-        video.expectsMediaDataInRealTime = true
-        writer.add(video); writer.add(audio)
-        guard writer.startWriting() else { throw writer.error ?? NSError(domain: "Pixlift", code: 2) }
-
-        if let microphone {
-            let session = AVCaptureSession()
-            let input = try AVCaptureDeviceInput(device: microphone)
-            let output = AVCaptureAudioDataOutput()
-            output.audioSettings = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: Mixer.rate, AVLinearPCMBitDepthKey: 32,
-                                    AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: true]
-            output.setSampleBufferDelegate(self, queue: queue)
-            if session.canAddInput(input) { session.addInput(input) }
-            if session.canAddOutput(output) { session.addOutput(output) }
-            mic = session
+        var startError: Error?
+        do {
+            let stream: SCStream = try await withCheckedThrowingContinuation { c in
+                queue.async {
+                    do {
+                        let core = try Core(
+                            file: self.file,
+                            display: display,
+                            width: width,
+                            height: height,
+                            hz: hz,
+                            microphoneID: microphoneID,
+                            queue: self.queue,
+                            onSystemStop: self.onSystemStop
+                        )
+                        self.core = core
+                        c.resume(returning: core.stream)
+                    } catch {
+                        c.resume(throwing: error)
+                    }
+                }
+            }
+            try await stream.startCapture()
+        } catch {
+            startError = error
         }
-        let s = SCStream(filter: filter, configuration: c, delegate: self)
-        try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-        try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
-        stream = s
-        try await s.startCapture()
-        mic?.startRunning()
-    }
 
-    // MARK: samples (on `queue`)
-
-    func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard !stopping, sample.isValid else { return }
-        switch type {
-        case .screen: frame(sample)
-        case .audio: sound(sample, source: 0)
-        default: break
+        if let startError {
+            await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                queue.async {
+                    if let core = self.core {
+                        core.cancelBeforeStart()
+                        self.lastStats = core.stats
+                        self.core = nil
+                    }
+                    c.resume()
+                }
+            }
+            throw startError
         }
-    }
 
-    func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
-        guard !stopping else { return }
-        sound(sample, source: 1)
-    }
-
-    private func frame(_ sample: CMSampleBuffer) {
-        guard let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
-              let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
-              CMSampleBufferGetImageBuffer(sample) != nil else { return }
-        stats.framesIn += 1
-        let pts = CMSampleBufferGetPresentationTimeStamp(sample)
-        if mixer == nil {
-            writer.startSession(atSourceTime: pts)
-            mixer = Mixer(start: pts)
-        }
-        if video.isReadyForMoreMediaData, video.append(sample) { stats.framesWritten += 1 }
-    }
-
-    private func sound(_ sample: CMSampleBuffer, source: Int) {
-        guard let mixer else { return }   // sound starts with the first frame
-        if source == 0 { stats.systemBuffers += 1 } else { stats.micBuffers += 1 }
-        mixer.add(sample, source: source)
-        if let out = mixer.take() { pending.append(out) }
-        drain()
-    }
-
-    private func drain() {
-        while let first = pending.first, audio.isReadyForMoreMediaData {
-            audio.append(first)
-            pending.removeFirst()
+        // Start microphone on `queue` unless macOS already stopped the stream while startCapture() was finishing
+        // (security pass 2026-11-14: do not leave the microphone running alone).
+        return await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            queue.async {
+                guard let core = self.core else {
+                    c.resume(returning: true)
+                    return
+                }
+                if core.streamEnded || core.stopping {
+                    c.resume(returning: true)
+                    return
+                }
+                core.mic?.startRunning()
+                c.resume(returning: false)
+            }
         }
     }
 
-    // MARK: stop
-
-    func stream(_ stream: SCStream, didStopWithError error: Error) {
-        DispatchQueue.main.async { self.streamEnded = true; self.stoppedBySystem?() }
-    }
-
-    /// Stops and finishes the file; it is complete when this returns.
+    /// Stops and finishes the file; it is complete when this returns, and the underlying
+    /// AVFoundation objects are released on `queue`.
     func stop() async throws {
         let end = CMClockGetTime(CMClockGetHostTimeClock())
-        try? await stream?.stopCapture()
-        mic?.stopRunning()
+        do {
+            let stream: SCStream? = await withCheckedContinuation { c in
+                queue.async { c.resume(returning: self.core?.stream) }
+            }
+            try? await stream?.stopCapture()
+        }
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
             queue.async {
-                self.stopping = true
-                guard let mixer = self.mixer else {
-                    self.writer.cancelWriting()
+                guard let core = self.core else {
                     c.resume(throwing: NSError(domain: "Pixlift", code: 3, userInfo: [NSLocalizedDescriptionKey: "No frame was recorded"]))
                     return
                 }
-                if let rest = mixer.take(all: true) { self.pending.append(rest) }
+                core.mic?.stopRunning()
+                core.stopping = true
+                guard let mixer = core.mixer else {
+                    core.writer.cancelWriting()
+                    self.lastStats = core.stats
+                    self.core = nil
+                    c.resume(throwing: NSError(domain: "Pixlift", code: 3, userInfo: [NSLocalizedDescriptionKey: "No frame was recorded"]))
+                    return
+                }
+                if let rest = mixer.take(all: true) { core.pending.append(rest) }
                 // The encoder takes the last half second in a few milliseconds; two seconds is a stall, and the file is finished without it.
-                for _ in 0..<1000 where !self.pending.isEmpty {
-                    self.drain()
-                    if !self.pending.isEmpty { usleep(2000) }
+                for _ in 0..<1000 where !core.pending.isEmpty {
+                    core.drain()
+                    if !core.pending.isEmpty { usleep(2000) }
                 }
-                self.writer.endSession(atSourceTime: end)
-                self.video.markAsFinished(); self.audio.markAsFinished()
-                self.writer.finishWriting {
-                    if self.writer.status == .completed { c.resume() } else { c.resume(throwing: self.writer.error ?? NSError(domain: "Pixlift", code: 4)) }
+                core.writer.endSession(atSourceTime: end)
+                core.video.markAsFinished(); core.audio.markAsFinished()
+                core.writer.finishWriting {
+                    let ok = core.writer.status == .completed
+                    let err = core.writer.error ?? NSError(domain: "Pixlift", code: 4)
+                    self.queue.async {
+                        self.lastStats = core.stats
+                        self.core = nil
+                        if ok { c.resume() } else { c.resume(throwing: err) }
+                    }
                 }
+            }
+        }
+    }
+
+    /// Inner recording state. Created, mutated, and deallocated strictly off the main thread on `queue`.
+    private final class Core: NSObject, @unchecked Sendable, SCStreamOutput, SCStreamDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {   // created, mutated, and released exclusively on `queue`
+        let queue: DispatchQueue
+        private let onSystemStop: (@Sendable () -> Void)?
+        var stream: SCStream!
+        var mic: AVCaptureSession?
+        let writer: AVAssetWriter
+        let video: AVAssetWriterInput
+        let audio: AVAssetWriterInput
+        var mixer: Mixer?
+        var pending: [CMSampleBuffer] = []
+        var stopping = false
+        var streamEnded = false
+        var stats = RecordingStats()
+
+        init(
+            file: URL,
+            display: SCDisplay,
+            width: Int,
+            height: Int,
+            hz: Int,
+            microphoneID: String?,
+            queue: DispatchQueue,
+            onSystemStop: (@Sendable () -> Void)?
+        ) throws {
+            self.queue = queue
+            self.onSystemStop = onSystemStop
+            writer = try AVAssetWriter(outputURL: file, fileType: .mp4)
+            audio = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: Mixer.rate, AVNumberOfChannelsKey: 2, AVEncoderBitRateKey: 192_000])
+            audio.expectsMediaDataInRealTime = true
+
+            // About 2x macOS's own (5-10 Mbit/s at 3456 x 2234), scaled by the number of pixels.
+            let bitRate = max(4_000_000, Int(Double(width * height) * 2.6))
+            video = AVAssetWriterInput(mediaType: .video, outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
+                AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                                            AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                                            AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2],
+                AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: bitRate,
+                                                  AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                                                  AVVideoExpectedSourceFrameRateKey: hz,
+                                                  AVVideoMaxKeyFrameIntervalDurationKey: 2]])
+            video.expectsMediaDataInRealTime = true
+            super.init()
+
+            writer.add(video); writer.add(audio)
+            guard writer.startWriting() else { throw writer.error ?? NSError(domain: "Pixlift", code: 2) }
+
+            let filter = SCContentFilter(display: display, excludingWindows: [])
+            let c = SCStreamConfiguration()
+            c.width = width; c.height = height
+            c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(hz))
+            c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange   // what the encoder takes, no conversion
+            c.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2
+            c.colorSpaceName = CGColorSpace.sRGB                              // bt709 primaries, as macOS's own recording
+            c.showsCursor = true
+            c.queueDepth = 8
+            c.capturesAudio = true
+            c.sampleRate = Int(Mixer.rate); c.channelCount = 2
+            c.excludesCurrentProcessAudio = true
+
+            do {
+                if let microphoneID, let device = AVCaptureDevice(uniqueID: microphoneID) ?? AVCaptureDevice.default(for: .audio) {
+                    let session = AVCaptureSession()
+                    let input = try AVCaptureDeviceInput(device: device)
+                    let output = AVCaptureAudioDataOutput()
+                    output.audioSettings = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: Mixer.rate, AVLinearPCMBitDepthKey: 32,
+                                            AVLinearPCMIsFloatKey: true, AVLinearPCMIsNonInterleaved: true]
+                    output.setSampleBufferDelegate(self, queue: queue)
+                    if session.canAddInput(input) { session.addInput(input) }
+                    if session.canAddOutput(output) { session.addOutput(output) }
+                    mic = session
+                }
+                let s = SCStream(filter: filter, configuration: c, delegate: self)
+                try s.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+                try s.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
+                stream = s
+            } catch {
+                writer.cancelWriting()
+                mic = nil
+                throw error
+            }
+        }
+
+        func cancelBeforeStart() {
+            stopping = true
+            writer.cancelWriting()
+            mic = nil
+            stream = nil
+        }
+
+        // MARK: samples (on `queue`)
+
+        func stream(_ stream: SCStream, didOutputSampleBuffer sample: CMSampleBuffer, of type: SCStreamOutputType) {
+            guard !stopping, sample.isValid else { return }
+            switch type {
+            case .screen: frame(sample)
+            case .audio: sound(sample, source: 0)
+            default: break
+            }
+        }
+
+        func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer, from connection: AVCaptureConnection) {
+            guard !stopping else { return }
+            sound(sample, source: 1)
+        }
+
+        private func frame(_ sample: CMSampleBuffer) {
+            guard let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first,
+                  let raw = info[.status] as? Int, SCFrameStatus(rawValue: raw) == .complete,
+                  CMSampleBufferGetImageBuffer(sample) != nil else { return }
+            stats.framesIn += 1
+            let pts = CMSampleBufferGetPresentationTimeStamp(sample)
+            if mixer == nil {
+                writer.startSession(atSourceTime: pts)
+                mixer = Mixer(start: pts)
+            }
+            if video.isReadyForMoreMediaData, video.append(sample) { stats.framesWritten += 1 }
+        }
+
+        private func sound(_ sample: CMSampleBuffer, source: Int) {
+            guard let mixer else { return }   // sound starts with the first frame
+            if source == 0 { stats.systemBuffers += 1 } else { stats.micBuffers += 1 }
+            mixer.add(sample, source: source)
+            if let out = mixer.take() { pending.append(out) }
+            drain()
+        }
+
+        func drain() {
+            while let first = pending.first, audio.isReadyForMoreMediaData {
+                audio.append(first)
+                pending.removeFirst()
+            }
+        }
+
+        func stream(_ stream: SCStream, didStopWithError error: Error) {
+            let notify = onSystemStop
+            queue.async {
+                self.streamEnded = true
+                notify?()
             }
         }
     }

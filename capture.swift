@@ -42,17 +42,18 @@ enum Still {
     }
 }
 
-/// The display under the pointer: its CGDirectDisplayID and screencapture's -D number, which counts
-/// CGGetActiveDisplayList's order from 1 (the main display first).
-func displayUnderPointer() -> (id: CGDirectDisplayID, number: Int) {
+/// The display under the pointer: its CGDirectDisplayID, screencapture's -D number (counts
+/// CGGetActiveDisplayList's order from 1, the main display first), and its maximum refresh rate.
+func displayUnderPointer() -> (id: CGDirectDisplayID, number: Int, maxFPS: Int) {
     let p = NSEvent.mouseLocation
     let screen = NSScreen.screens.first { NSMouseInRect(p, $0.frame, false) } ?? NSScreen.main
     let id = (screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
+    let maxFPS = screen?.maximumFramesPerSecond ?? 60
     var count: UInt32 = 0
     CGGetActiveDisplayList(0, nil, &count)
     var list = [CGDirectDisplayID](repeating: 0, count: Int(count))
     CGGetActiveDisplayList(count, &list, &count)
-    return (id, (list.firstIndex(of: id) ?? 0) + 1)
+    return (id, (list.firstIndex(of: id) ?? 0) + 1, maxFPS)
 }
 
 // MARK: names

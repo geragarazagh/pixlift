@@ -341,9 +341,10 @@ case "record":
     let useMic = args.count < 5
     Task {
         do {
-            let r = try Recorder(file: url)
+            let r = Recorder(file: url)
             let t0 = Date()
-            try await r.start(display: displayUnderPointer().id, microphone: useMic ? AVCaptureDevice.default(for: .audio) : nil)
+            let display = displayUnderPointer()
+            try await r.start(display: display.id, maxFPS: display.maxFPS, microphoneID: useMic ? AVCaptureDevice.default(for: .audio)?.uniqueID : nil)
             print(String(format: "started in %.2f s", Date().timeIntervalSince(t0)))
             try await Task.sleep(nanoseconds: UInt64(seconds * 1e9))
             let t1 = Date()
