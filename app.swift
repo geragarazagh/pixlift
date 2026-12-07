@@ -53,7 +53,12 @@ enum Action: CaseIterable {
         case denied
     }
 
-    private var recordingState: RecordingState = .idle
+    private var recordingState: RecordingState = .idle {
+        didSet { publishRecordingState() }
+    }
+    private var lastBroadcastRecording = false
+    private var controlServer: ControlServer?
+    private let enableControlServer: Bool
     private var recordingGeneration: UInt64 = 0
     private var systemStoppedGeneration: UInt64 = 0
     private var terminating = false
@@ -64,9 +69,40 @@ enum Action: CaseIterable {
         return false
     }
 
-    init(pasteboard: NSPasteboard) {
+    private var isRecordingActive: Bool {
+        switch recordingState {
+        case .starting, .recording: return true
+        case .idle, .stopping: return false
+        }
+    }
+
+    init(pasteboard: NSPasteboard, enableControlServer: Bool = true) {
         clipboard = Clipboard(pasteboard)
         clipboardFiles = ClipboardFiles(pasteboard: pasteboard)
+        self.enableControlServer = enableControlServer
+    }
+
+    private func publishRecordingState(force: Bool = false) {
+        let active = isRecordingActive
+        guard force || active != lastBroadcastRecording else { return }
+        lastBroadcastRecording = active
+        controlServer?.setRecording(active)
+        if enableControlServer {
+            RecordingIPC.broadcast(recording: active)
+        }
+    }
+
+    private func handleControlCommand(_ cmd: String) {
+        switch cmd {
+        case "toggle":
+            toggleRecording()
+        case "start":
+            if case .idle = recordingState { toggleRecording() }
+        case "stop":
+            if case .recording = recordingState { toggleRecording() }
+        default:
+            break
+        }
     }
 
     func applicationDidFinishLaunching(_ n: Notification) {
@@ -79,6 +115,14 @@ enum Action: CaseIterable {
         window = AppWindow(name: appName, rows: Action.allCases.map { a in
             Row(id: a.id, label: a.label, defaultShortcut: a.defaultShortcut) { [weak self] in self?.run(a) }
         }, extra: DestinationsView(width: AppWindow.W, margin: AppWindow.M, controlW: AppWindow.controlW, settings: destinations))
+        if enableControlServer {
+            let server = ControlServer { [weak self] cmd in
+                Task { @MainActor in self?.handleControlCommand(cmd) }
+            }
+            controlServer = server
+            server.start()
+            publishRecordingState(force: true)
+        }
         // Vision compiles its model per app on first use (~30 s): done at launch, as OCR.app does, so the
         // first ⌥⌘6 is quick. It reads only its own test card, no screen.
         Task {
@@ -117,6 +161,14 @@ enum Action: CaseIterable {
             }
             return .terminateLater
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        if enableControlServer {
+            RecordingIPC.broadcast(recording: false)
+        }
+        controlServer?.stop()
+        controlServer = nil
     }
 
     func run(_ a: Action) {

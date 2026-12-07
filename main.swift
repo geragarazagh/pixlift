@@ -39,7 +39,7 @@ let pasteboard = commandLine && args.count > 2 && args[1] == "--pasteboard" ? NS
 
 MainActor.assumeIsolated {
     let app = NSApplication.shared
-    let delegate = App(pasteboard: pasteboard)
+    let delegate = App(pasteboard: pasteboard, enableControlServer: pasteboard == .general)
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
     app.run()
