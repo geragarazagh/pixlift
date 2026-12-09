@@ -2,7 +2,7 @@
 name: pixlift
 description: "Runs offline OCR on images, captures headless macOS screenshots, samples screen pixel hex colours, and checks Pixlift settings via pixlift-cli. Use when extracting text from images, grabbing a screenshot, reading a pixel colour, or customizing Pixlift."
 license: MIT
-compatibility: "macOS 13 or later (Apple Silicon) with Pixlift installed (brew install geragarazagh/tap/pixlift or /Applications/Pixlift.app)."
+compatibility: "Apple silicon Mac with Pixlift installed (brew install geragarazagh/tap/pixlift or /Applications/Pixlift.app)."
 ---
 
 # Pixlift

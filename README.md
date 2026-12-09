@@ -8,7 +8,7 @@ Screenshots and screen recording for Mac, plus text and color from the screen. E
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/lifted.webp"><img src="docs/lifted-light.webp" width="830" alt="The capture: opened from the clipboard in Preview, and saved to Screenshots as 2026-11-26 08-00-00, shown in Finder"></picture>
 
-Apple silicon, macOS 13 or later.
+Apple silicon.
 
 ## Install
 
