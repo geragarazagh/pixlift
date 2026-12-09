@@ -29,8 +29,10 @@ struct Row {
     let label: String
     let defaultShortcut: Shortcut
     let action: () -> Void
-    init(id: String = "", label: String, defaultShortcut: Shortcut, action: @escaping () -> Void) {
-        self.id = id.isEmpty ? label : id; self.label = label; self.defaultShortcut = defaultShortcut; self.action = action
+    let onlyWhileRecording: Bool   // registered only while a recording runs (Cancel Recording's ⌘Esc)
+    init(id: String = "", label: String, defaultShortcut: Shortcut, onlyWhileRecording: Bool = false, action: @escaping () -> Void) {
+        self.id = id.isEmpty ? label : id; self.label = label; self.defaultShortcut = defaultShortcut
+        self.onlyWhileRecording = onlyWhileRecording; self.action = action
     }
 }
 
@@ -111,6 +113,16 @@ func startInBackgroundIfAtLogin() {
 // Wording of macOS's own terms (Open at Login, Quit, Privacy & Security) is copied from its .loctable files.
 func L(_ s: String) -> String { NSLocalizedString(s, comment: "") }
 
+/// Whether macOS takes this key as a hot key: registered for a moment and let go (a row whose key is off until a
+/// recording runs is checked this way when its key is recorded).
+func registrable(_ s: Shortcut) -> Bool {
+    var ref: EventHotKeyRef?
+    let id = EventHotKeyID(signature: OSType(0x4B45_5954), id: 99)   // 'KEYT'
+    guard RegisterEventHotKey(UInt32(s.key), UInt32(s.mods), id, GetEventDispatcherTarget(), 0, &ref) == noErr else { return false }
+    if let ref { UnregisterEventHotKey(ref) }
+    return true
+}
+
 // Carbon's handler is a C function and can capture nothing.
 private var onHotKey: ((UInt32) -> Void)?
 
@@ -160,6 +172,10 @@ final class AppIconView: NSImageView {
     var holder: [String?]          // a sibling app holding the row's key
     var failed: [Bool]             // the row's key was refused
     var recordingRow: Int?         // the row whose key is being recorded
+    /// A screen recording runs: the rows that exist only then (Row.onlyWhileRecording) are registered, and let go after.
+    var recording = false {
+        didSet { if recording != oldValue { for i in rows.indices where rows[i].onlyWhileRecording && i != recordingRow { register(i) } } }
+    }
     let panel: NSPanel
     var buttons: [NSButton] = []
     var labels: [NSTextField] = []
@@ -230,7 +246,7 @@ final class AppIconView: NSImageView {
     func describe(_ i: Int) -> String {
         if let h = holder[i] { return String(format: L("Used by %@"), h) }
         if failed[i] { return L("This shortcut can’t be used") }
-        return hotKeys[i] == nil ? L("None") : title(shortcuts[i])
+        return hotKeys[i] == nil && !rows[i].onlyWhileRecording ? L("None") : title(shortcuts[i])
     }
 
     // MARK: window
@@ -339,7 +355,7 @@ final class AppIconView: NSImageView {
         for i in rows.indices { setNote(i, holder[i].map { String(format: L("Used by %@"), $0) } ?? (failed[i] ? L("This shortcut can’t be used") : "")) }
         for (i, b) in buttons.enumerated() {
             b.state = .off
-            b.title = recordingRow == i ? L("Press a shortcut") : (hotKeys[i] == nil && holder[i] == nil ? L("None") : title(shortcuts[i]))
+            b.title = recordingRow == i ? L("Press a shortcut") : (hotKeys[i] == nil && holder[i] == nil && !rows[i].onlyWhileRecording ? L("None") : title(shortcuts[i]))
             b.state = recordingRow == i ? .on : .off
             // A key another app holds is shown, greyed: it works again when that app quits.
             if holder[i] != nil && recordingRow != i {
@@ -382,6 +398,7 @@ final class AppIconView: NSImageView {
 
     func register(_ i: Int) {
         unregister(i)
+        guard recording || !rows[i].onlyWhileRecording else { holder[i] = nil; failed[i] = false; return }
         holder[i] = heldBySibling(shortcuts[i])
         guard holder[i] == nil else { failed[i] = false; return }
         var ref: EventHotKeyRef?
@@ -450,6 +467,8 @@ final class AppIconView: NSImageView {
         let old = shortcuts[i]
         shortcuts[i] = new
         register(i)
+        // A row off until a recording runs is tried for a moment, as macOS would take it then.
+        if !recording && rows[i].onlyWhileRecording { failed[i] = !registrable(new) }
         if failed[i] { shortcuts[i] = old; failed[i] = false; setNote(i, L("This shortcut can’t be used")); return }
         UserDefaults.standard.set(new.key, forKey: "\(rows[i].id).key")   // nosemgrep (a shortcut key code in the app's own defaults, not a secret)
         UserDefaults.standard.set(new.mods, forKey: "\(rows[i].id).mods")
