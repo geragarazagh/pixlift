@@ -2,6 +2,8 @@
 
 Offline macOS screenshots, screen recording, OCR, and colour picker in plain Swift (AppKit, ScreenCaptureKit, Vision, AVFoundation). No Xcode project; `./build` compiles directly with `swiftc`.
 
+A windowless edition with the same function, every setting a `pixlift-cli` command and silent updates, is a separate repo (geragarazagh/pixlift-cli, a copy of this source with window.swift cut out, its hot-key half kept as keys.swift); a fix to the function code (app, capture, record, ocr, destinations, control) goes into both.
+
 ## Architecture
 
 - `main.swift` — entry point, `answersForItself()` guard, calls `runPixliftCLI`.

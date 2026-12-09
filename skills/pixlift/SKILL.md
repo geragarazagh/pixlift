@@ -19,6 +19,8 @@ defaults read /Applications/Pixlift.app/Contents/Info CFBundleShortVersionString
 /Applications/Pixlift.app/Contents/MacOS/Pixlift --help
 ```
 
+If `pixlift-cli --help` lists `keys`, `save`, `login`, `start` and `update`, it is Pixlift's CLI edition (no window, github.com/geragarazagh/pixlift-cli, its own skill `pixlift-cli`): `ocr`, `screenshot`, `color` and `status` answer the same, and its other commands replace this app's window.
+
 `pixlift-cli` exists only in versions that have the command line, so it is safe to try first. Run the third line only if the second prints 0.3 or newer; if it prints an older version, tell the user once to update Pixlift (Check for Updates in its menu, or `brew upgrade --cask geragarazagh/tap/pixlift`) and stop. If none works, tell the user how to install it (`brew install geragarazagh/tap/pixlift`) and stop.
 
 ## Common tasks
