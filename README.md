@@ -17,3 +17,5 @@ brew install geragarazagh/tap/pixlift
 ```
 
 Or download [`Pixlift.dmg`](https://github.com/geragarazagh/pixlift/releases/latest/download/Pixlift.dmg).
+
+With no window, set from the command line: [Pixlift CLI](https://github.com/geragarazagh/pixlift-cli).
