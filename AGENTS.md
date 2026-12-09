@@ -11,7 +11,7 @@ A windowless edition with the same function, every setting a `pixlift-cli` comma
 - `app.swift` — `App` delegate, hot-key actions, permission flows, shutter sound, OCR/colour handlers.
 - `capture.swift` — `/usr/sbin/screencapture` wrapper, Display P3 naming (`yyyy-MM-dd HH-mm-ss`), clipboard `NSPasteboardItemDataProvider`.
 - `destinations.swift` — per-kind (`shot`, `video`) save/clipboard settings and `com.apple.screencapture` one-time migration.
-- `record.swift` — `ScreenCaptureKit` 60 fps H.264 recorder + system audio & mic mixer into AAC `.mp4`.
+- `record.swift` — `ScreenCaptureKit` 60 fps H.264 recorder + system audio & mic mixer into AAC `.mp4`; written as a QuickTime movie with a fragment every 10 s and remuxed (passthrough) to MP4 when finished (`MovieFile`), so a crash loses at most the last 10 s: the next launch delivers the leftover movie (`App.recoverRecordings`).
 - `ocr.swift` — Vision text recognition (Swift API on macOS 15+, legacy on 13–14) + QR fallback.
 - `window.swift` — fixed settings window, Carbon hot-key recorder, Open at Login helper.
 
