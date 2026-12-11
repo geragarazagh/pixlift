@@ -14,6 +14,7 @@ A windowless edition with the same function, every setting a `pixlift-cli` comma
 - `record.swift` — `ScreenCaptureKit` 60 fps H.264 recorder + system audio & mic mixer into AAC `.mp4`; written as a QuickTime movie with a fragment every 10 s and remuxed (passthrough) to MP4 when finished (`MovieFile`), so a crash loses at most the last 10 s: the next launch delivers the leftover movie (`App.recoverRecordings`).
 - `ocr.swift` — Vision text recognition (Swift API on macOS 15+, legacy on 13–14) + QR fallback.
 - `window.swift` — fixed settings window, Carbon hot-key recorder, Open at Login helper.
+- `order.swift` — `RecordingOrder`: which recording ⌘Esc cancels when STT records too (the one started last); start time and cancel key on the `com.geragaraza.recording.changed` distributed notification. The same file is STT's `mac/order.swift`, in both repos of each: change all four.
 
 ## Build & Test
 
