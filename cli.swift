@@ -180,7 +180,7 @@ private func runScreenshot(_ args: [String], usage: String) -> Never {
     let usage = """
     Usage: \(pixliftCliName) ocr FILE...                          extracts text (or QR code) from image files
            \(pixliftCliName) screenshot [-o FILE] [--display N]   saves a full-screen PNG and prints its path
-           \(pixliftCliName) color X Y                            prints sRGB #RRGGBB of screen pixel at (X, Y)
+           \(pixliftCliName) color X Y                            prints sRGB #RRGGBB of the screen pixel at (X, Y)
            \(pixliftCliName) status [--json]                      prints version, running state and destinations
            \(pixliftCliName) --version | --help
     """
