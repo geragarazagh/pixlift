@@ -18,4 +18,5 @@ $t sweep $tmp
 $t fallback $tmp $1
 $t mix $tmp/mix.wav
 $t qr
+$t tables
 echo Done

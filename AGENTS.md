@@ -12,7 +12,7 @@ A windowless edition with the same function, every setting a `pixlift-cli` comma
 - `capture.swift` — `/usr/sbin/screencapture` wrapper, Display P3 naming (`yyyy-MM-dd HH-mm-ss`), clipboard `NSPasteboardItemDataProvider`.
 - `destinations.swift` — per-kind (`shot`, `video`) save/clipboard settings and `com.apple.screencapture` one-time migration.
 - `record.swift` — `ScreenCaptureKit` 60 fps H.264 recorder + system audio & mic mixer into AAC `.mp4`; written as a QuickTime movie with a fragment every 10 s and remuxed (passthrough) to MP4 when finished (`MovieFile`), so a crash loses at most the last 10 s: the next launch delivers the leftover movie (`App.recoverRecordings`).
-- `ocr.swift` — Vision text recognition (Swift API on macOS 15+, legacy on 13–14) + QR fallback.
+- `ocr.swift` — Vision text recognition (Swift API on macOS 15+, legacy on 13–14) + QR fallback. On macOS 26+ the document reader (`RecognizeDocumentsRequest`) gives only geometry: a table comes out one row per line, cells joined by tabs; one-line label/value pairs side by side are one line joined by a tab; the characters and every other line stay the line reader's (section «tables and columns»).
 - `window.swift` — fixed settings window, Carbon hot-key recorder, Open at Login helper.
 - `order.swift` — `RecordingOrder`: which recording ⌘Esc cancels when STT records too (the one started last); start time and cancel key on the `com.geragaraza.recording.changed` distributed notification. The same file is STT's `mac/order.swift`, in both repos of each: change all four.
 
