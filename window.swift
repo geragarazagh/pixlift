@@ -97,7 +97,7 @@ private func takenByMacOS(_ s: Shortcut) -> Bool {
 // because launchd kills what it started when the agent is unregistered, and that would take the
 // running app down with the switch.
 func startInBackgroundIfAtLogin() {
-    guard CommandLine.arguments.contains("--login") else { return }
+    guard Array(CommandLine.arguments.dropFirst()) == ["--login"] else { return }   // exactly what the LaunchAgent passes: `pixlift-cli ocr --login` must not start the app instead
     let me = ProcessInfo.processInfo.processIdentifier
     if !NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "").contains(where: { $0.processIdentifier != me }) {
         let p = Process()
