@@ -9,20 +9,22 @@ A windowless edition with the same function, every setting a `pixlift-cli` comma
 - `main.swift` — entry point, `answersForItself()` guard, calls `runPixliftCLI`.
 - `cli.swift` — `pixlift-cli` (`ocr`, `screenshot`, `color`, `status`, `--file`, `--version`, `--help`).
 - `app.swift` — `App` delegate, hot-key actions, permission flows, shutter sound, OCR/colour handlers.
-- `capture.swift` — `/usr/sbin/screencapture` wrapper, Display P3 naming (`yyyy-MM-dd HH-mm-ss`), clipboard `NSPasteboardItemDataProvider`.
+- `capture.swift` — `/usr/sbin/screencapture` wrapper (the PNG keeps the display's color profile), names `yyyy-MM-dd HH-mm-ss`, clipboard `NSPasteboardItemDataProvider`.
 - `destinations.swift` — per-kind (`shot`, `video`) save/clipboard settings and `com.apple.screencapture` one-time migration.
-- `record.swift` — `ScreenCaptureKit` 60 fps H.264 recorder + system audio & mic mixer into AAC `.mp4`; written as a QuickTime movie with a fragment every 10 s and remuxed (passthrough) to MP4 when finished (`MovieFile`), so a crash loses at most the last 10 s: the next launch delivers the leftover movie (`App.recoverRecordings`).
+- `record.swift` — `ScreenCaptureKit` H.264 recorder (frames only when the screen changes, up to the display's refresh rate) + system audio & mic mixer into AAC `.mp4`; written as a QuickTime movie with a fragment every 10 s and remuxed (passthrough) to MP4 when finished (`MovieFile`), so a crash loses at most the last 10 s: the next launch delivers the leftover movie (`App.recoverRecordings`).
 - `ocr.swift` — Vision text recognition (Swift API on macOS 15+, legacy on 13–14) + QR fallback. On macOS 26+ the document reader (`RecognizeDocumentsRequest`) gives only geometry: a table comes out one row per line, cells joined by tabs; one-line label/value pairs side by side are one line joined by a tab; the characters and every other line stay the line reader's (section «tables and columns»).
 - `window.swift` — fixed settings window, Carbon hot-key recorder, Open at Login helper.
+- `control.swift` — local Unix socket `~/Library/Application Support/Pixlift/control.sock` (`state`, `toggle`, `start`, `stop`; `start` and `toggle` only from a program signed by the same team as the app) and the `com.geragaraza.pixlift.recordingStateChanged` broadcast.
+- `updates.swift` — Sparkle 2.10.1 updater.
 - `order.swift` — `RecordingOrder`: which recording ⌘Esc cancels when STT records too (the one started last); start time and cancel key on the `com.geragaraza.recording.changed` distributed notification. The same file is STT's `mac/order.swift`, in both repos of each: change all four.
 
 ## Build & Test
 
 - `./build` — builds ad-hoc signed `Pixlift.app` (`-target arm64-apple-macos13.0`). Works with Xcode Command Line Tools alone (falls back to `iconutil`). Full Xcode is used for `Assets.car` (required when `SIGN_ID` is set).
-- `./test docs/icon.png` — runs Pixlift's names, clipboard, destinations, sweep, fallback, audio-mix, and QR tests.
+- `./test docs/icon.png` — runs Pixlift's names, clipboard, destinations, sweep, fallback, audio-mix, QR and tables tests (after `./build`, which fetches Sparkle).
 
 ## Invariants
 
 - **Security**: CLI modes check `answersForItself()` so another app cannot borrow Pixlift's Screen Recording or folder permissions via `open -n -a Pixlift --args …`.
-- **Zero network**: no network calls except Sparkle's EdDSA-verified appcast.
+- **Zero network**: no network calls except Sparkle's: the appcast and, once the person clicks Install Update, the signed update.
 - **Customizing locally**: edit source, run `./build`, replace `/Applications/Pixlift.app`. Ad-hoc re-signing resets Screen Recording TCC approval.
