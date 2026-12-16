@@ -2,7 +2,7 @@
 
 # Pixlift
 
-Screen capture for Mac: screenshots, recordings, text and color, saved, copied or both.
+Screen capture for Mac: screenshots and recordings, saved or copied; text and color, copied.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/select.webp"><img src="docs/select-light.webp" width="830" alt="Daguerre’s Boulevard du Temple (1838) in Preview, a selection dragged around the bootblack and his customer, the first people ever photographed; Pixlift’s settings beside it"></picture>
 
