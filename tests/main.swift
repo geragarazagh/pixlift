@@ -451,6 +451,38 @@ case "formats":
     }
     check(out.allSatisfy { abs($0) <= 1 }, "nothing over full scale")
 
+case "cut":
+    // args: a folder on another, nearly full disk and a picture-free movie folder. A recording onto a disk that fills up ends
+    // by itself, throws at stop, and what was written is readable and converts; bring() copies to another disk and
+    // refuses a full one, leaving nothing behind.
+    let small = URL(fileURLWithPath: args[2])
+    let done = DispatchSemaphore(value: 0)
+    Task.detached {
+        let ended = DispatchSemaphore(value: 0)
+        let mov = small.appendingPathComponent("pixlift-cut.mov")
+        let r = Recorder(file: mov) { ended.signal() }
+        do {
+            try await r.start(display: CGMainDisplayID())
+            let byItself = await withCheckedContinuation { c in DispatchQueue.global().async { c.resume(returning: ended.wait(timeout: .now() + 240) == .success) } }
+            check(byItself, "a disk that fills up ends the recording")
+            do { try await r.stop(); check(false, "stop throws after a failed writer") } catch { check(true, "stop throws after a failed writer: \(error.localizedDescription)") }
+            let size = (try? FileManager.default.attributesOfItem(atPath: mov.path)[.size] as? Int) ?? 0
+            check(await MovieFile.readable(mov), "the cut movie is readable (\(size) bytes)")
+            let here = FileManager.default.temporaryDirectory.appendingPathComponent("pixlift-cut-\(UUID().uuidString).mov")
+            try? FileManager.default.copyItem(at: mov, to: here)
+            do { _ = try await MovieFile.bring(here, to: small); check(false, "a full disk refuses the copy") } catch { check(true, "a full disk refuses the copy") }
+            check(!FileManager.default.fileExists(atPath: small.appendingPathComponent("." + here.lastPathComponent).path), "nothing left of the refused copy")
+            try? FileManager.default.removeItem(at: mov)
+            let near = try await MovieFile.bring(here, to: small)
+            check(near.map { FileManager.default.contentsEqual(atPath: $0.path, andPath: here.path) } == true, "another disk gets a copy")
+            check(try await MovieFile.bring(here, to: FileManager.default.temporaryDirectory) == nil, "the same disk gets none")
+            let mp4 = try await MovieFile.mp4(from: here)
+            check(await MovieFile.readable(mp4), "the cut movie converts to MP4")
+            try? FileManager.default.removeItem(at: mp4)
+        } catch { check(false, "cut: \(error)") }
+        done.signal()
+    }
+    while done.wait(timeout: .now()) == .timedOut { RunLoop.main.run(until: Date() + 0.1) }
 case "record":
     // args: seconds out.mp4 [nomic]: the app's own recorder on the display under the pointer.
     let seconds = Double(args[2])!

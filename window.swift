@@ -24,6 +24,13 @@ struct Shortcut: Equatable {
     var mods: Int   // Carbon modifiers: cmdKey, optionKey, controlKey, shiftKey
 }
 
+/// A stored key that is none (a hand-edited or damaged value) gives the default: registering it would trap at launch.
+func storedShortcut(_ d: UserDefaults, _ id: String, default normal: Shortcut) -> Shortcut {
+    guard d.object(forKey: "\(id).key") != nil else { return normal }
+    let s = Shortcut(key: d.integer(forKey: "\(id).key"), mods: d.integer(forKey: "\(id).mods"))
+    return (0...0x7F).contains(s.key) && s.mods >= 0 && s.mods & ~(cmdKey | optionKey | controlKey | shiftKey) == 0 ? s : normal
+}
+
 struct Row {
     let id: String          // the name its key is stored under
     let label: String
@@ -197,7 +204,7 @@ final class AppIconView: NSImageView {
         login = SMAppService.agent(plistName: "\(id).login.plist")
         let d = UserDefaults.standard
         shortcuts = rows.map { r in
-            d.object(forKey: "\(r.id).key") == nil ? r.defaultShortcut : Shortcut(key: d.integer(forKey: "\(r.id).key"), mods: d.integer(forKey: "\(r.id).mods"))
+            storedShortcut(d, r.id, default: r.defaultShortcut)
         }
         hotKeys = Array(repeating: nil, count: rows.count)
         holder = Array(repeating: nil, count: rows.count)
