@@ -37,9 +37,10 @@ struct Row {
     let defaultShortcut: Shortcut
     let action: () -> Void
     let onlyWhileRecording: Bool   // registered only while a recording runs (Cancel Recording's ⌘Esc)
-    init(id: String = "", label: String, defaultShortcut: Shortcut, onlyWhileRecording: Bool = false, action: @escaping () -> Void) {
+    let tip: String?               // the row's tooltip
+    init(id: String = "", label: String, defaultShortcut: Shortcut, onlyWhileRecording: Bool = false, tip: String? = nil, action: @escaping () -> Void) {
         self.id = id.isEmpty ? label : id; self.label = label; self.defaultShortcut = defaultShortcut
-        self.onlyWhileRecording = onlyWhileRecording; self.action = action
+        self.onlyWhileRecording = onlyWhileRecording; self.tip = tip; self.action = action
     }
 }
 
@@ -306,6 +307,8 @@ final class AppIconView: NSImageView {
             b.setButtonType(.pushOnPushOff)
             b.tag = i
             b.refusesFirstResponder = true
+            b.toolTip = row.tip
+            labels[i].toolTip = row.tip
             v.addSubview(b)
             buttons.append(b)
         }

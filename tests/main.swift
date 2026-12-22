@@ -181,6 +181,24 @@ case "sweep":
     pb.releaseGlobally()
     dropDefaults()
 
+case "portion":
+    // args: a scratch folder. The place a selection was at, read back from the picture's attribute; and the crosshair's
+    // rules without a crosshair: nothing to repeat before a selection.
+    func plist(_ v: Any) -> Data { try! PropertyListSerialization.data(fromPropertyList: v, format: .binary, options: 0) }
+    let r = CGRect(x: -1200, y: 40.5, width: 640, height: 360)
+    check(Portion.decode(plist([-1200, 40.5, 640, 360])) == r, "four numbers are a portion, left of the main display too")
+    check(Portion.decode(plist([10, 20, 0, 5])) == nil && Portion.decode(plist([1, 2, 3])) == nil && Portion.decode(plist(["1", "2", "3", "4"])) == nil
+          && Portion.decode(plist(["x": 1])) == nil && Portion.decode(Data([1, 2, 3])) == nil, "anything else is none")
+    check(Crosshair.argument(r) == "-1200,40,640,361", "screencapture's argument: \(Crosshair.argument(r))")
+    let pic = URL(fileURLWithPath: args[2]).appendingPathComponent("portion.png")
+    FileManager.default.createFile(atPath: pic.path, contents: Data([1]))
+    check(Portion.of(pic) == nil, "a picture without the attribute")
+    let value = [UInt8](plist([10, 20, 300, 200]))
+    check(setxattr(pic.path, Portion.attribute, value, value.count, 0, 0) == 0 && Portion.of(pic) == CGRect(x: 10, y: 20, width: 300, height: 200), "read back from the file")
+    let c = Crosshair()
+    c.pressedAgain { _ in check(false, "asked about a portion that was never selected"); return true }
+    check(true, "a second press with no crosshair does nothing")
+
 case "leftovers":
     // Recovery takes only plain files of this user whose recording process is gone (security pass 2026-12-14). Files
     // named with this test's own pid or a live child's, so Pixlift running on this Mac leaves them alone.

@@ -16,14 +16,15 @@
 import AppKit
 import AudioToolbox
 
-/// Runs screencapture with these arguments and a file path; true when the file exists after (Esc: no file).
-func screencapture(_ args: [String], to file: URL) async -> Bool {
+/// Runs screencapture with these arguments and a file path; true when the file exists after (Esc: no file). `running` is
+/// given the program once it runs.
+func screencapture(_ args: [String], to file: URL, running: ((Process) -> Void)? = nil) async -> Bool {
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
     p.arguments = args + [file.path]
     await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
         p.terminationHandler = { _ in c.resume() }
-        do { try p.run() } catch { c.resume() }
+        do { try p.run(); running?(p) } catch { c.resume() }
     }
     return FileManager.default.fileExists(atPath: file.path)
 }
@@ -54,6 +55,12 @@ func displayUnderPointer() -> (id: CGDirectDisplayID, number: Int, maxFPS: Int) 
     var list = [CGDirectDisplayID](repeating: 0, count: Int(count))
     CGGetActiveDisplayList(count, &list, &count)
     return (id, (list.firstIndex(of: id) ?? 0) + 1, maxFPS)
+}
+
+/// A portion (Portion's coordinates) lies on a display that is there now.
+func onScreen(_ portion: CGRect) -> Bool {
+    var count: UInt32 = 0
+    return CGGetDisplaysWithRect(portion, 0, nil, &count) == .success && count > 0
 }
 
 // MARK: names

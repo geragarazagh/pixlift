@@ -899,10 +899,10 @@ func modelCache() -> URL {
 
 // MARK: capture and engine (OCR.app's, with screencapture's path in one place)
 
-func captureSelection() async -> CGImage? {
+func captureSelection(_ crosshair: Crosshair) async -> CGImage? {
     let file = FileManager.default.temporaryDirectory.appendingPathComponent("ocr-\(UUID().uuidString).png")
     defer { try? FileManager.default.removeItem(at: file) }
-    guard await screencapture(["-i", "-x", "-o", "-r", "-J", "selection"], to: file) else { return nil }
+    guard await crosshair.select(["-i", "-x", "-o", "-r", "-J", "selection"], to: file) else { return nil }
     // Read the bytes and decode now: an image made from the URL decodes lazily, after the defer
     // has deleted the file, and Vision then gets a blank picture (no text, no error). 2026-10-22.
     guard let data = try? Data(contentsOf: file), // Esc: no file
@@ -939,9 +939,9 @@ actor Engine {
         visionLimit = 20
     }
 
-    func run() async -> Result<String, Error> {
+    func run(_ crosshair: Crosshair) async -> Result<String, Error> {
         if !ready { await warmUp() }
-        guard let image = await captureSelection() else { return .success("") }
+        guard let image = await captureSelection(crosshair) else { return .success("") }
         defer { ciContext.clearCaches() }
         do { return .success(try await textFor(image)) }
         catch {

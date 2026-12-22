@@ -35,6 +35,15 @@ enum Action: CaseIterable {
 
     /// Keys that exist only while a recording runs: a held ⌘Esc would otherwise be taken from every other app.
     var onlyWhileRecording: Bool { self == .cancelRecording }
+
+    /// What the window says about a key when the pointer rests on its row (crosshair.swift).
+    var tip: String? {
+        switch self {
+        case .area: return L("Press twice to capture the same portion again")
+        case .text: return L("Press twice to copy the text of the same portion again")
+        default: return nil
+        }
+    }
 }
 
 @MainActor final class App: NSObject, NSApplicationDelegate {
@@ -46,6 +55,8 @@ enum Action: CaseIterable {
     let sampler = NSColorSampler()
     var samplerSession = 0
     var interactive = false        // a crosshair or window picker of screencapture is up
+    let crosshair = Crosshair()
+    private var selecting: Action? // whose crosshair it is: only the same key pressed again takes the last portion
     private enum RecordingState {
         case idle
         case starting(generation: UInt64, task: Task<Void, Never>)
@@ -124,7 +135,7 @@ enum Action: CaseIterable {
             MainActor.assumeIsolated { self?.clipboardFiles.sweep() }
         }
         window = AppWindow(name: appName, rows: Action.allCases.map { a in
-            Row(id: a.id, label: a.label, defaultShortcut: a.defaultShortcut, onlyWhileRecording: a.onlyWhileRecording) { [weak self] in self?.run(a) }
+            Row(id: a.id, label: a.label, defaultShortcut: a.defaultShortcut, onlyWhileRecording: a.onlyWhileRecording, tip: a.tip) { [weak self] in self?.run(a) }
         }, extra: DestinationsView(width: AppWindow.W, margin: AppWindow.M, controlW: AppWindow.controlW, settings: destinations))
         if enableControlServer {
             let server = ControlServer { [weak self] cmd in
@@ -268,12 +279,14 @@ enum Action: CaseIterable {
     // MARK: stills
 
     func still(_ kind: Still) {
+        if kind == .area, selecting == .area, !alertOpen { return crosshair.pressedAgain(onScreen: onScreen) }
         guard !alertOpen, !(interactive && kind != .screen), screenAllowed() else { return }
         if kind != .screen { interactive = true }
+        if kind == .area { selecting = .area }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("pixlift-\(UUID().uuidString).png")
         Task {
-            let taken = await screencapture(kind.arguments, to: temp)
-            if kind != .screen { interactive = false }
+            let taken = kind == .area ? await crosshair.select(kind.arguments, to: temp) : await screencapture(kind.arguments, to: temp)
+            if kind != .screen { interactive = false; selecting = nil }
             guard taken else { return }   // Esc
             do {
                 try place(temp, .shot, date: Date(), ext: "png")
@@ -449,11 +462,14 @@ enum Action: CaseIterable {
     // MARK: text and colour
 
     func text() {
+        if selecting == .text, !alertOpen { return crosshair.pressedAgain(onScreen: onScreen) }
         guard !alertOpen, !interactive, screenAllowed() else { return }
         interactive = true
+        selecting = .text
         Task {
-            let result = await engine.run()
+            let result = await engine.run(crosshair)
             interactive = false
+            selecting = nil
             switch result {
             case .success(let text) where text.isEmpty: break
             case .success(let text):
