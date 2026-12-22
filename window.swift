@@ -28,7 +28,18 @@ struct Shortcut: Equatable {
 func storedShortcut(_ d: UserDefaults, _ id: String, default normal: Shortcut) -> Shortcut {
     guard d.object(forKey: "\(id).key") != nil else { return normal }
     let s = Shortcut(key: d.integer(forKey: "\(id).key"), mods: d.integer(forKey: "\(id).mods"))
-    return (0...0x7F).contains(s.key) && s.mods >= 0 && s.mods & ~(cmdKey | optionKey | controlKey | shiftKey) == 0 ? s : normal
+    guard (0...0x7F).contains(s.key), s.mods >= 0, s.mods & ~(cmdKey | optionKey | controlKey | shiftKey) == 0 else { return normal }
+    return needs(s) == nil || s.mods == cmdKey ? s : normal   // a ⌘ key set before those were refused stays the person's
+}
+
+/// Why this cannot be a key for the whole Mac, nil when it can. A plain letter or Shift + letter would stop typing that
+/// letter everywhere (F-keys type nothing); ⌘ with a letter or a digit alone is every app's own: ⌘W pressed here to close
+/// the window took closing windows away from all of them.
+func needs(_ s: Shortcut) -> String? {
+    if functionKeys[s.key] != nil { return nil }
+    if s.mods & (cmdKey | optionKey | controlKey) == 0 { return L("Needs ⌘, ⌥ or ⌃") }
+    if s.mods == cmdKey && namedKeys[s.key] == nil { return L("Needs ⌥, ⌃ or ⇧ too") }
+    return nil
 }
 
 struct Row {
@@ -356,8 +367,19 @@ final class AppIconView: NSImageView {
         v.addSubview(quit)
     }
 
+    /// Tab reaches the controls when the person has turned Keyboard navigation on in macOS; without it nothing here takes
+    /// the focus, and no ring stands on the first button.
+    private func followKeyboardNavigation() {
+        func each(_ v: NSView) {
+            for c in v.subviews { (c as? NSControl).map { if !($0 is NSTextField) { $0.refusesFirstResponder = !NSApp.isFullKeyboardAccessEnabled } }; each(c) }
+        }
+        panel.contentView.map(each)
+        panel.recalculateKeyViewLoop()
+    }
+
     func show() {
         refresh()
+        followKeyboardNavigation()
         if !panel.isVisible { panel.center() }
         panel.orderFrontRegardless()
         panel.makeKey()
@@ -374,6 +396,8 @@ final class AppIconView: NSImageView {
             b.state = .off
             b.title = recordingRow == i ? L("Press a shortcut") : (hotKeys[i] == nil && holder[i] == nil && !rows[i].onlyWhileRecording ? L("None") : title(shortcuts[i]))
             b.state = recordingRow == i ? .on : .off
+            b.setAccessibilityLabel("\(rows[i].label), \(b.title)")   // the key alone does not say what it does
+            b.setAccessibilityHelp(rows[i].tip)
             // A key another app holds is shown, greyed: it works again when that app quits.
             if holder[i] != nil && recordingRow != i {
                 b.attributedTitle = NSAttributedString(string: b.title, attributes: [.foregroundColor: NSColor.disabledControlTextColor, .font: b.font as Any])
@@ -385,6 +409,11 @@ final class AppIconView: NSImageView {
     /// A note under a row's label; the label moves up to make room for it.
     func setNote(_ i: Int, _ s: String) {
         guard i < notes.count else { return }
+        // Said too: a refused key is only shown, and with VoiceOver it looked as if it had been taken.
+        if !s.isEmpty && notes[i].stringValue != s && panel.isVisible {
+            NSAccessibility.post(element: panel, notification: .announcementRequested,
+                                 userInfo: [.announcement: "\(rows[i].label): \(s)", .priority: NSAccessibilityPriorityLevel.high.rawValue])
+        }
         notes[i].stringValue = s
         let y = rowsY + CGFloat(rows.count - 1 - i) * Self.rowH
         labels[i].frame.origin.y = s.isEmpty ? y + 5 : y + 11
@@ -478,15 +507,14 @@ final class AppIconView: NSImageView {
             return e
         }
         if key == kVK_Escape && mods == 0 { cancelRecording(); return nil }
+        if key == kVK_ANSI_W && mods == cmdKey { panel.performClose(nil); return nil }
+        if key == kVK_ANSI_Q && mods == cmdKey { NSApp.terminate(nil); return nil }
         record(i, Shortcut(key: key, mods: mods))
         return nil
     }
 
     func record(_ i: Int, _ new: Shortcut) {
-        // A plain letter or Shift + letter would stop typing that letter everywhere. F-keys type nothing.
-        if new.mods & (cmdKey | optionKey | controlKey) == 0 && functionKeys[new.key] == nil {
-            setNote(i, L("Needs ⌘, ⌥ or ⌃")); return
-        }
+        if let why = needs(new) { setNote(i, why); return }
         if shortcuts.indices.contains(where: { $0 != i && shortcuts[$0] == new }) { setNote(i, L("Already in use")); return }
         if takenByMacOS(new) { setNote(i, L("Conflicts with macOS")); return }
         let old = shortcuts[i]

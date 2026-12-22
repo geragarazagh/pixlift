@@ -19,6 +19,7 @@ $t leftovers $tmp
 $t socket
 $t formats
 $t gate
+$t pages $tmp
 $t portion $tmp
 $t crop
 $t fallback $tmp $1

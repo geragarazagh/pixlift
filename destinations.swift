@@ -325,9 +325,12 @@ final class ClipboardFiles {
             let v = settings.get(k)
             let p = popups[k]!
             p.removeAllItems()
+            // As an item, not by title: addItem(withTitle:) drops an earlier one of the same name, and a picked folder may
+            // well be called «Desktop» or «None».
             func add(_ title: String, _ item: Item) {
-                p.addItem(withTitle: title)
-                p.lastItem?.tag = item.rawValue
+                let i = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                i.tag = item.rawValue
+                p.menu?.addItem(i)
             }
             add(L("Desktop"), .desktop)
             if let f = v.folder {

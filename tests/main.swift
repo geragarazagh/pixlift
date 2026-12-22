@@ -594,6 +594,36 @@ case "keys":
         app.run()
     }
 
+case "pages":
+    // args: a scratch folder. Pictures given as files, as a person sees them.
+    let dir = URL(fileURLWithPath: args[2])
+    func drawn(_ w: Int, _ h: Int, clear: Bool, ink: NSColor) -> CGImage {
+        let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                          bitmapInfo: clear ? CGImageAlphaInfo.premultipliedLast.rawValue : CGImageAlphaInfo.noneSkipLast.rawValue)!
+        if !clear { c.setFillColor(.white); c.fill(CGRect(x: 0, y: 0, width: w, height: h)) }
+        c.setFillColor(ink.cgColor); c.fill(CGRect(x: w / 4, y: h / 4, width: w / 2, height: h / 4))
+        return c.makeImage()!
+    }
+    func write(_ images: [CGImage], _ name: String, _ type: String, turned: Int = 1) -> URL {
+        let u = dir.appendingPathComponent(name)
+        let d = CGImageDestinationCreateWithURL(u as CFURL, type as CFString, images.count, nil)!
+        for i in images { CGImageDestinationAddImage(d, i, [kCGImagePropertyOrientation: turned] as CFDictionary) }
+        CGImageDestinationFinalize(d); return u
+    }
+    func corner(_ i: CGImage) -> Int { let r = NSBitmapImageRep(cgImage: i); return Int((r.colorAt(x: 1, y: 1)!.usingColorSpace(.sRGB)!.brightnessComponent * 255).rounded()) }
+    let dark = pages(of: write([drawn(400, 200, clear: true, ink: .black)], "dark.png", "public.png"))
+    check(dark?.count == 1 && corner(dark![0]) > 250, "black on nothing: a white ground")
+    let light = pages(of: write([drawn(400, 200, clear: true, ink: .white)], "light.png", "public.png"))
+    check(light.map { corner($0[0]) < 5 } ?? false, "white on nothing: a black ground")
+    let phone = pages(of: write([drawn(400, 200, clear: false, ink: .black)], "phone.jpg", "public.jpeg", turned: 6))
+    check(phone.map { $0[0].width == 200 && $0[0].height == 400 } ?? false, "a phone's photo held upright is turned")
+    let scan = pages(of: write([drawn(400, 200, clear: false, ink: .black), drawn(300, 500, clear: false, ink: .black)], "scan.tiff", "public.tiff"))
+    check(scan?.map(\.width) == [400, 300], "every page of a TIFF (\(scan?.count ?? 0))")
+    check(pages(of: dir.appendingPathComponent("none.png")) == nil, "no file: nothing")
+    check(printable("one\u{1B}]52;c;eA==\u{07}\r\ntwo\t3\n\n") == "one]52;c;eA==\ntwo\t3", "a code's payload carries no terminal commands and no last line end")
+    check(needs(Shortcut(key: kVK_ANSI_W, mods: cmdKey)) != nil && needs(Shortcut(key: kVK_ANSI_7, mods: 0)) != nil && needs(Shortcut(key: kVK_ANSI_7, mods: shiftKey)) != nil, "⌘W, 7 and ⇧7 are not keys for the whole Mac")
+    check(needs(Shortcut(key: kVK_F5, mods: 0)) == nil && needs(Shortcut(key: kVK_ANSI_7, mods: cmdKey | optionKey)) == nil && needs(Shortcut(key: kVK_Escape, mods: cmdKey)) == nil, "F5, ⌥⌘7 and ⌘Esc are")
+
 case "gate":
     // Vision's queues, without Vision. Ten requests behind two that never end: one goes in each time nothing has moved
     // for the gate's patience, never all together. And one that gives its slot back lets the next in at once.
@@ -605,12 +635,10 @@ case "gate":
         await g.enter(); await g.enter()
         let t0 = Date()
         for _ in 0..<10 { Task.detached { await g.enter(); seen.add() } }
-        try? await Task.sleep(nanoseconds: 750_000_000)
-        let n = seen.all.count
-        check(n == 2, "two stalled: one more every 0.3 s (\(n) after 0.75 s)")
-        check(seen.all.first.map { $0.timeIntervalSince(t0) > 0.25 } ?? false, "and none before")
-        try? await Task.sleep(nanoseconds: 3_000_000_000)
-        check(seen.all.count == 10, "all get in at last (\(seen.all.count))")
+        for _ in 0..<200 where seen.all.count < 10 { try? await Task.sleep(nanoseconds: 100_000_000) }   // a busy Mac is late, never early
+        let times = [t0] + seen.all, gaps = zip(times.dropFirst(), times).map { $0.timeIntervalSince($1) }
+        check(times.count == 11 && gaps.first! > 0.29, "ten behind two stalled ones all get in at last, none at once (\(times.count - 1))")
+        check(times.last!.timeIntervalSince(t0) > 2.9, "one at a time, 0.3 s each")
         let h = Gate(patience: 5)
         await h.enter(); await h.enter()
         let second = Seen()

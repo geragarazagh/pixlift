@@ -54,16 +54,18 @@ private func runOCRFiles(_ paths: [String]) -> Never {
     var failed = false
     Task.detached {
         for (i, path) in paths.enumerated() {
-            guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
-                  let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
+            guard let images = pages(of: URL(fileURLWithPath: path)) else {
                 FileHandle.standardError.write(Data("unreadable: \(path)\n".utf8))
                 failed = true
                 continue
             }
             if paths.count > 1 { print((i > 0 ? "\n" : "") + "==> \(path) <==") }
-            do { print(try await textFor(img)) } catch {
-                FileHandle.standardError.write(Data("error (\(path)): \(error)\n".utf8))
-                failed = true
+            for image in images {
+                do { print(try await textFor(image)) } catch {
+                    FileHandle.standardError.write(Data("error (\(path)): \(error)\n".utf8))
+                    failed = true
+                }
+                ciContext.clearCaches()   // a batch would keep every picture's
             }
         }
         sem.signal()
@@ -89,15 +91,7 @@ private func runScreenshot(_ args: [String], usage: String) -> Never {
     guard CGPreflightScreenCaptureAccess() else {
         pixFail("No Screen Recording permission for the terminal running \(pixliftCliName).")
     }
-    let dest: URL
-    if let outPath {
-        dest = URL(fileURLWithPath: outPath)
-        if FileManager.default.fileExists(atPath: dest.path) { pixFail("File already exists: \(dest.path)") }
-    } else {
-        let d = Destinations(pixDefaults).get(.shot)
-        let folder = (d.place == .folder ? d.folder.map { URL(fileURLWithPath: $0) } : nil) ?? desktop
-        dest = freeName(in: folder, for: Date(), ext: "png")
-    }
+    if let outPath, FileManager.default.fileExists(atPath: outPath) { pixFail("File already exists: \(URL(fileURLWithPath: outPath).path)") }
     let temp = FileManager.default.temporaryDirectory.appendingPathComponent("pixlift-cli-\(UUID().uuidString).png")
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
@@ -107,14 +101,28 @@ private func runScreenshot(_ args: [String], usage: String) -> Never {
         try? FileManager.default.removeItem(at: temp)
         pixFail("Screenshot failed (check display number and Screen Recording permission).")
     }
-    do {
-        try FileManager.default.moveItem(at: temp, to: dest)
-    } catch {
-        try? FileManager.default.removeItem(at: temp)
-        pixFail("Could not save screenshot to \(dest.path): \(error.localizedDescription)")
+    if let outPath {
+        let dest = URL(fileURLWithPath: outPath)
+        do { try FileManager.default.moveItem(at: temp, to: dest) } catch {
+            try? FileManager.default.removeItem(at: temp)
+            pixFail("Could not save screenshot to \(dest.path): \(error.localizedDescription)")
+        }
+        print(dest.path)
+        exit(0)
     }
-    print(dest.path)
-    exit(0)
+    // The folder set for screenshots; the Desktop, with a word, when it is gone or refuses, as the app itself does.
+    let place = Destinations(pixDefaults).folder(.shot) ?? (desktop, nil), date = Date()
+    var why = place.missing.map { "\($0): not found" }
+    for folder in why == nil && place.url != desktop ? [place.url, desktop] : [desktop] {
+        do {
+            let saved = try deliver(temp, to: folder, date: date, ext: "png")
+            if let why { FileHandle.standardError.write(Data("\(why); saved to the Desktop\n".utf8)) }
+            print(saved.path)
+            exit(0)
+        } catch { why = [why, "\(folder.path): \(error.localizedDescription)"].compactMap { $0 }.joined(separator: "\n") }
+    }
+    try? FileManager.default.removeItem(at: temp)
+    pixFail("Could not save the screenshot.\n\(why ?? "")")
 }
 
 @MainActor private func runColor(_ args: [String], usage: String) -> Never {
@@ -126,7 +134,8 @@ private func runScreenshot(_ args: [String], usage: String) -> Never {
     let temp = FileManager.default.temporaryDirectory.appendingPathComponent("pixlift-color-\(UUID().uuidString).png")
     let p = Process()
     p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-    p.arguments = ["-x", "-R", "\(Int(x)),\(Int(y)),1,1", temp.path]
+    // Down, not towards zero: left of and above the main display the coordinates are negative.
+    p.arguments = ["-x", "-R", "\(Int(x.rounded(.down))),\(Int(y.rounded(.down))),1,1", temp.path]
     do { try p.run(); p.waitUntilExit() } catch { pixFail("screencapture failed: \(error)") }
     // Read, then removed at once: every way out below is exit(), which skips a defer (a defer here left one PNG of the
     // screen in TMPDIR per call, 2026-11-23).
@@ -137,7 +146,7 @@ private func runScreenshot(_ args: [String], usage: String) -> Never {
           let rep = NSBitmapImageRep(data: data),
           let color = rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2),
           let hex = App.hex(color) else {
-        pixFail("Could not read pixel at (\(Int(x)), \(Int(y))).")
+        pixFail("Could not read pixel at (\(x), \(y)).")
     }
     print(hex)
     exit(0)
@@ -150,6 +159,8 @@ private func runScreenshot(_ args: [String], usage: String) -> Never {
     let running = pixRunning()
     let d = Destinations(pixDefaults)
     let shot = d.get(.shot), video = d.get(.video)
+    let recording = running ? RecordingIPC.state() : false
+    // This terminal's own: they decide whether `screenshot` and `color` work here, and say nothing of Pixlift's.
     let screenAccess = CGPreflightScreenCaptureAccess()
     let micStatus = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
     func destDict(_ x: Destination) -> [String: Any] {
@@ -161,6 +172,7 @@ private func runScreenshot(_ args: [String], usage: String) -> Never {
         pixJSON([
             "version": version,
             "running": running,
+            "recording": recording.map { $0 as Any } ?? NSNull(),
             "screenAccess": screenAccess,
             "microphoneAccess": micStatus,
             "screenshots": destDict(shot),
@@ -169,6 +181,7 @@ private func runScreenshot(_ args: [String], usage: String) -> Never {
     }
     print("version: \(version)")
     print("running: \(running ? "yes" : "no")")
+    print("recording: \(recording.map { $0 ? "yes" : "no" } ?? "unknown")")
     print("screenshots: saveTo=\(shot.place.rawValue) clipboard=\(shot.clipboard ? "yes" : "no")\(shot.folder.map { " folder=\($0)" } ?? "")")
     print("recordings: saveTo=\(video.place.rawValue) clipboard=\(video.clipboard ? "yes" : "no")\(video.folder.map { " folder=\($0)" } ?? "")")
     exit(0)
