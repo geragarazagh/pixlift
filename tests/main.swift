@@ -678,6 +678,36 @@ case "tables":
     }
     sem.wait()
 
+case "paragraphs":
+    // The lines of a wrapped paragraph become one; what its author broke stays broken. Rows made by hand: characters as
+    // wide as letterWidth says (or all alike, for a fixed-width font), a line 0.02 high, a square picture.
+    func row(_ s: String, _ n: Int, x: CGFloat = 0.1, fixed: Bool = false, gap: CGFloat = 0, paragraph: Int? = nil) -> TextRow {
+        func w(_ t: String) -> CGFloat { t.reduce(0) { $0 + (fixed ? 0.6 : letterWidth($1)) } * 0.018 }
+        return TextRow(text: s, box: CGRect(x: x, y: 0.9 - CGFloat(n) * 0.028 - gap, width: w(s), height: 0.02),
+                       firstWord: w(String(s.prefix { $0 != " " })), paragraph: paragraph)
+    }
+    func got(_ lines: [String], fixed: Bool = false) -> [String] { unwrapped(lines.enumerated().map { row($1, $0, fixed: fixed) }, aspect: 1) }
+    let wrapped = ["Pixlift copies the text you select and", "keeps every paragraph in one piece. It", "Works offline, as before."]
+    check(got(wrapped) == [wrapped.joined(separator: " ")], "a wrapped paragraph is one line, a capital at a break too")
+    check(got(["Ещё вчера съёмка шла по плану, и жёлтый", "свет держался до самого вечера."]).count == 1, "two lines in Russian")
+    let menu = ["Show items from all displays", "Minimize windows into the application icon", "Automatically hide and show the Dock"]
+    check(got(menu) == menu, "a list of settings stays a list")
+    let poem = ["the night is long and very", "cold", "the moon is over all the roofs tonight"]
+    check(got(poem) == poem, "a line that ends early was ended by its author")
+    let small = ["call the dentist about Thursday", "buy milk and bread", "book the train to Lviv for Friday", "write back"]
+    check(got(small) == small, "a list in small letters")
+    let commands = ["sudo apt install swift and friends", "sudo reboot now and then log in"]
+    check(got(commands, fixed: true) == commands, "a fixed-width font: two commands stay two")
+    let ask = ["Run this in Terminal:", "brew install geragarazagh/tap/pixlift"]
+    check(got(ask) == ask, "a line that ends in a colon")
+    let list = ["1. Open the window and pick a folder that", "you like best", "2. Press the key and select what you want"]
+    check(got(list) == ["1. Open the window and pick a folder that you like best", list[2]], "a wrapped item of a list, the next item apart")
+    let apart = [row(wrapped[0], 0), row("keeps every paragraph in one piece.", 1), row("another paragraph starts here", 2, gap: 0.02)]
+    check(unwrapped(apart, aspect: 1).count == 2, "a wider gap starts a paragraph")
+    check(unwrapped([row(wrapped[0], 0, paragraph: 1), row("keeps every paragraph", 1, paragraph: 2)], aspect: 1).count == 2, "the document reader's paragraphs stay apart")
+    check(unwrapped([row(wrapped[0], 0), TextRow(text: "a\tb")], aspect: 1).count == 2, "a table's row is never joined")
+    check(joined("a long exam-", "ple") == "a long example" && joined("из-", "за") == "из-за" && joined("кто-", "нибудь") == "кто-нибудь", "a hyphen at the break")
+
 case "render":
     // args: out.png light|dark. Draws the window off screen (run from a copy inside the app bundle so the
     // language files and the icon are found; -AppleLanguages picks the language).
