@@ -115,6 +115,33 @@ enum MovieFile {
     }
 }
 
+/// What Record Selected Portion records of a display: whole pixels, so that the picture is copied and never resampled,
+/// an even number each way, as H.264 needs, and not fewer than 128, since an encoder may refuse a picture of a few
+/// pixels. A smaller portion, or an odd one, is widened by what is beside it.
+struct Crop: Equatable {
+    static let least = 128
+    var source: CGRect          // in points from the display's top left corner: SCStreamConfiguration.sourceRect
+    var width: Int, height: Int // in pixels
+
+    /// `portion` and `display` (its bounds) in the desktop's coordinates, `scale` pixels to a point.
+    init(_ portion: CGRect, on display: CGRect, scale: CGFloat) {
+        // From and to along one side, in pixels of the display. A hundredth off: 100.3 points twice over is 200.6.
+        func side(_ from: CGFloat, _ to: CGFloat, _ length: CGFloat) -> (at: Int, count: Int) {
+            let all = Int((length * scale + 0.01).rounded(.down))
+            let lo = min(max(0, Int((from * scale + 0.01).rounded(.down))), all)
+            let hi = min(max(0, Int((to * scale - 0.01).rounded(.up))), all)
+            var count = max(hi - lo, Crop.least)
+            count += count % 2
+            count = min(count, all - all % 2)
+            return (min(lo, all - count), count)
+        }
+        let x = side(portion.minX - display.minX, portion.maxX - display.minX, display.width)
+        let y = side(portion.minY - display.minY, portion.maxY - display.minY, display.height)
+        width = x.count; height = y.count
+        source = CGRect(x: CGFloat(x.at) / scale, y: CGFloat(y.at) / scale, width: CGFloat(x.count) / scale, height: CGFloat(y.count) / scale)
+    }
+}
+
 /// Sums sound from several sources by their timestamps into one 48 kHz stereo stream.
 /// A source's buffers follow each other without gaps or overlaps; a timestamp more than 50 ms off the
 /// expected place (a dropout) moves the source there. What lies more than half a second behind the
@@ -269,18 +296,21 @@ final class Recorder: @unchecked Sendable {   // all mutable state (core, lastSt
         queue.sync { core?.stats ?? lastStats }
     }
 
-    /// Starts recording a whole display; `microphoneID` nil records the Mac's sound only.
+    /// Starts recording a whole display, or a `portion` of it (Portion's coordinates); `microphoneID` nil records the Mac's sound only.
     /// Returns `true` if macOS already stopped the stream while start was finishing.
     @discardableResult
-    func start(display id: CGDirectDisplayID, maxFPS: Int = 60, microphoneID: String? = nil) async throws -> Bool {
+    func start(display id: CGDirectDisplayID, portion: CGRect? = nil, maxFPS: Int = 60, microphoneID: String? = nil) async throws -> Bool {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first(where: { $0.displayID == id }) ?? content.displays.first else {
+        guard let display = content.displays.first(where: { $0.displayID == id }) ?? (portion == nil ? content.displays.first : nil) else {
             throw NSError(domain: "Pixlift", code: 1, userInfo: [NSLocalizedDescriptionKey: "No display to record"])
         }
         // The display's backing pixels in its current mode (3456 x 2234 here): what a screenshot of it has.
         let mode = CGDisplayCopyDisplayMode(display.displayID)
-        let width = mode?.pixelWidth ?? display.width * 2
-        let height = mode?.pixelHeight ?? display.height * 2
+        let crop = portion.map { p in
+            Crop(p, on: CGDisplayBounds(display.displayID), scale: mode.map { CGFloat($0.pixelWidth) / CGFloat(max($0.width, 1)) } ?? 2)
+        }
+        let width = crop?.width ?? mode?.pixelWidth ?? display.width * 2
+        let height = crop?.height ?? mode?.pixelHeight ?? display.height * 2
         let hz = max(maxFPS, 30)
 
         var startError: Error?
@@ -291,6 +321,7 @@ final class Recorder: @unchecked Sendable {   // all mutable state (core, lastSt
                         let core = try Core(
                             file: self.file,
                             display: display,
+                            source: crop?.source,
                             width: width,
                             height: height,
                             hz: hz,
@@ -416,6 +447,7 @@ final class Recorder: @unchecked Sendable {   // all mutable state (core, lastSt
         init(
             file: URL,
             display: SCDisplay,
+            source: CGRect?,
             width: Int,
             height: Int,
             hz: Int,
@@ -457,6 +489,7 @@ final class Recorder: @unchecked Sendable {   // all mutable state (core, lastSt
             let filter = SCContentFilter(display: display, excludingWindows: [])
             let c = SCStreamConfiguration()
             c.width = width; c.height = height
+            if let source { c.sourceRect = source }
             c.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(hz))
             c.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange   // what the encoder takes, no conversion
             c.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_709_2

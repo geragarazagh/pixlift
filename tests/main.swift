@@ -198,6 +198,29 @@ case "portion":
     let c = Crosshair()
     c.pressedAgain { _ in check(false, "asked about a portion that was never selected"); return true }
     check(true, "a second press with no crosshair does nothing")
+case "crop":
+    // Record Selected Portion: the place a selection was at, from its attribute, and what is recorded of the display.
+    func plist(_ v: Any) -> Data { try! PropertyListSerialization.data(fromPropertyList: v, format: .binary, options: 0) }
+    check(Portion.decode(plist([-1200, 40.5, 640, 360])) == CGRect(x: -1200, y: 40.5, width: 640, height: 360), "four numbers are a portion")
+    check(Portion.decode(plist([10, 20, 0, 5])) == nil && Portion.decode(plist([1, 2, 3])) == nil && Portion.decode(Data([1, 2, 3])) == nil, "anything else is none")
+    let main = CGRect(x: 0, y: 0, width: 1728, height: 1117), left = CGRect(x: -1920, y: 100, width: 1920, height: 1080)
+    let a = Crop(CGRect(x: 100, y: 50, width: 640, height: 360), on: main, scale: 2)
+    check(a.source == CGRect(x: 100, y: 50, width: 640, height: 360) && a.width == 1280 && a.height == 720, "Retina: twice the points, the same place")
+    let b = Crop(CGRect(x: -1900, y: 150, width: 301, height: 201), on: left, scale: 1)
+    check(b.source == CGRect(x: 20, y: 50, width: 302, height: 202) && b.width == 302 && b.height == 202, "a display to the left, odd sizes made even")
+    let c = Crop(CGRect(x: 1700, y: 1100, width: 28, height: 17), on: main, scale: 2)
+    check(c.width == 128 && c.height == 128 && c.source.maxX == 1728 && c.source.maxY == 1117, "a tiny one in the corner grows inwards")
+    let d = Crop(CGRect(x: -100, y: 0, width: 400, height: 300), on: main, scale: 2)
+    check(d.source == CGRect(x: 0, y: 0, width: 300, height: 300) && d.width == 600, "across two displays: the part on this one")
+    var bad = 0
+    for _ in 0..<20_000 {
+        let s = [1, 1.5, 2].randomElement()!, r = CGRect(x: .random(in: -2000...1700), y: .random(in: 0...1100), width: .random(in: 1...2500), height: .random(in: 1...1500))
+        let k = Crop(r, on: main, scale: s)
+        let inside = k.source.minX >= 0 && k.source.minY >= 0 && k.source.maxX <= main.width + 0.001 && k.source.maxY <= main.height + 0.001
+        if !inside || k.width % 2 != 0 || k.height % 2 != 0 || k.width < Crop.least || k.height < Crop.least
+            || abs(k.source.width * s - CGFloat(k.width)) > 0.001 || abs(k.source.height * s - CGFloat(k.height)) > 0.001 { bad += 1 }
+    }
+    check(bad == 0, "20 000 random portions: on the display, even, a pixel for a pixel (\(bad) not)")
 
 case "leftovers":
     // Recovery takes only plain files of this user whose recording process is gone (security pass 2026-12-14). Files

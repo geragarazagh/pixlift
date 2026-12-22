@@ -8,7 +8,7 @@ import Carbon.HIToolbox
 let appName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Pixlift"
 
 enum Action: CaseIterable {
-    case area, window, screen, record, cancelRecording, text, colour
+    case area, window, screen, record, recordPortion, cancelRecording, text, colour
 
     var label: String {
         switch self {
@@ -16,22 +16,30 @@ enum Action: CaseIterable {
         case .window: return L("Capture Selected Window")
         case .screen: return L("Capture Entire Screen")
         case .record: return L("Record Entire Screen")
+        case .recordPortion: return L("Record Selected Portion")
         case .text: return L("Copy Text")
         case .colour: return L("Copy Color")
         case .cancelRecording: return L("Cancel Recording")
         }
     }
 
-    /// ⌥⌘ with the digits his mouse already sends: 7 8 9 screenshots, 0 records, 6 text (OCR's key), 5 colour.
+    /// ⌥⌘ with the digits his mouse already sends: 7 8 9 screenshots, 0 records, 6 text (OCR's key), 5 colour. 4, the
+    /// next free one in the row, records a portion.
     /// Cancel is ⌘Esc, STT's cancel key too: it is registered only while a recording runs (AppWindow.recording), and
     /// with both recording the press goes to the one started last (order.swift), the next press to the other.
     var defaultShortcut: Shortcut {
         if self == .cancelRecording { return Shortcut(key: kVK_Escape, mods: cmdKey) }
-        let keys: [Action: Int] = [.area: kVK_ANSI_7, .window: kVK_ANSI_8, .screen: kVK_ANSI_9, .record: kVK_ANSI_0, .text: kVK_ANSI_6, .colour: kVK_ANSI_5]
+        let keys: [Action: Int] = [.area: kVK_ANSI_7, .window: kVK_ANSI_8, .screen: kVK_ANSI_9, .record: kVK_ANSI_0, .recordPortion: kVK_ANSI_4, .text: kVK_ANSI_6, .colour: kVK_ANSI_5]
         return Shortcut(key: keys[self]!, mods: cmdKey | optionKey)
     }
 
-    var id: String { self == .cancelRecording ? "cancel-recording" : "\(self)" }
+    var id: String {
+        switch self {
+        case .cancelRecording: return "cancel-recording"
+        case .recordPortion: return "record-portion"
+        default: return "\(self)"
+        }
+    }
 
     /// Keys that exist only while a recording runs: a held ⌘Esc would otherwise be taken from every other app.
     var onlyWhileRecording: Bool { self == .cancelRecording }
@@ -199,6 +207,7 @@ enum Action: CaseIterable {
         case .window: still(.window)
         case .screen: still(.screen)
         case .record: toggleRecording()
+        case .recordPortion: recordPortion()
         case .cancelRecording: cancelRecording()
         case .text: text()
         case .colour: colour()
@@ -313,10 +322,7 @@ enum Action: CaseIterable {
         switch recordingState {
         case .idle:
             guard screenAllowed() else { return }
-            recordingGeneration += 1
-            let gen = recordingGeneration
-            let task = Task { await self.startRecording(generation: gen) }
-            recordingState = .starting(generation: gen, task: task)
+            beginRecording()
         case .recording(let r, let started, _):
             beginStopping(r, started: started)
         case .starting, .stopping:
@@ -324,7 +330,38 @@ enum Action: CaseIterable {
         }
     }
 
-    private func startRecording(generation: UInt64) async {
+    /// Record Selected Portion: Apple's crosshair, as for a screenshot, then a recording of the portion it took (Space
+    /// there picks a window: the place where it stands is recorded). The picture is only asked where it was taken
+    /// (portion.swift) and deleted. While a recording runs, this key ends it as the other one does: either key stops
+    /// whichever of them started.
+    func recordPortion() {
+        guard case .idle = recordingState else { toggleRecording(); return }
+        guard !alertOpen, !terminating, !interactive, screenAllowed() else { return }
+        interactive = true
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent("pixlift-\(UUID().uuidString).png")
+        Task {
+            let taken = await screencapture(Still.area.arguments, to: temp)
+            interactive = false
+            let portion = Portion.of(temp)
+            try? FileManager.default.removeItem(at: temp)
+            // Esc, a quit, or a recording started meanwhile by the other key or the control socket.
+            guard taken, !terminating, !alertOpen, case .idle = recordingState else { return }
+            guard let portion else {
+                report("\(appName): \(L("The recording did not start"))", L("macOS did not say which portion was selected."))
+                return
+            }
+            beginRecording(portion)
+        }
+    }
+
+    private func beginRecording(_ portion: CGRect? = nil) {
+        recordingGeneration += 1
+        let gen = recordingGeneration
+        let task = Task { await self.startRecording(generation: gen, portion: portion) }
+        recordingState = .starting(generation: gen, task: task)
+    }
+
+    private func startRecording(generation: UInt64, portion: CGRect?) async {
         guard let micID = await microphone() else {
             if case .starting(generation, _) = recordingState { recordingState = .idle }
             return
@@ -333,14 +370,15 @@ enum Action: CaseIterable {
             if case .starting(generation, _) = recordingState { recordingState = .idle }
             return
         }
-        let display = displayUnderPointer()
+        let under = displayUnderPointer()
+        let display = portion.flatMap(displayHolding) ?? (under.id, under.maxFPS)
         let temp = MovieFile.temporary()
         let started = Date()
         let recorder = Recorder(file: temp) { [weak self] in
             Task { @MainActor in self?.handleSystemStop(generation: generation) }
         }
         do {
-            let endedEarly = try await recorder.start(display: display.id, maxFPS: display.maxFPS, microphoneID: micID)
+            let endedEarly = try await recorder.start(display: display.id, portion: portion, maxFPS: display.maxFPS, microphoneID: micID)
             if endedEarly || terminating || systemStoppedGeneration == generation || cancelledGeneration == generation {
                 let stopTask = beginStopping(recorder, started: started, keep: cancelledGeneration != generation)
                 await stopTask.value

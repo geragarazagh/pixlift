@@ -63,6 +63,24 @@ func onScreen(_ portion: CGRect) -> Bool {
     return CGGetDisplaysWithRect(portion, 0, nil, &count) == .success && count > 0
 }
 
+/// The display that holds most of a portion (Portion's coordinates, which CGDisplayBounds shares), and its maximum
+/// refresh rate; nil when it lies on none.
+func displayHolding(_ portion: CGRect) -> (id: CGDirectDisplayID, maxFPS: Int)? {
+    var count: UInt32 = 0
+    CGGetActiveDisplayList(0, nil, &count)
+    var list = [CGDirectDisplayID](repeating: 0, count: Int(count))
+    CGGetActiveDisplayList(count, &list, &count)
+    func shared(_ id: CGDirectDisplayID) -> CGFloat {
+        let i = CGDisplayBounds(id).intersection(portion)
+        return i.isNull ? 0 : i.width * i.height
+    }
+    guard let id = list.max(by: { shared($0) < shared($1) }), shared(id) > 0 else { return nil }
+    let screen = NSScreen.screens.first {
+        ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id
+    }
+    return (id, screen?.maximumFramesPerSecond ?? 60)
+}
+
 // MARK: names
 
 let nameFormat: DateFormatter = {

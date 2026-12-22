@@ -16,6 +16,7 @@ $t clipboard $1
 $t destinations $tmp
 $t sweep $tmp
 $t portion $tmp
+$t crop
 $t fallback $tmp $1
 $t mix $tmp/mix.wav
 $t qr

@@ -12,6 +12,7 @@ A windowless edition with the same function, every setting a `pixlift-cli` comma
 - `capture.swift` — `/usr/sbin/screencapture` wrapper (the PNG keeps the display's color profile), names `yyyy-MM-dd HH-mm-ss`, clipboard `NSPasteboardItemDataProvider`.
 - `portion.swift` — where on the screen a selection was, read from the picture's `kMDItemScreenCaptureGlobalRect` attribute.
 - `crosshair.swift` — the area or text key pressed again while its crosshair is up takes the last selected portion (`screencapture -R`).
+- `portion.swift` — where on the screen a selection was, read from the picture's `kMDItemScreenCaptureGlobalRect` attribute; Record Selected Portion records that place (`Crop` in record.swift).
 - `destinations.swift` — per-kind (`shot`, `video`) save/clipboard settings and `com.apple.screencapture` one-time migration.
 - `record.swift` — `ScreenCaptureKit` H.264 recorder (frames only when the screen changes, up to the display's refresh rate) + system audio & mic mixer into AAC `.mp4`; written as a QuickTime movie with a fragment every 10 s and remuxed (passthrough) to MP4 when finished (`MovieFile`), so a crash loses at most the last 10 s: the next launch delivers the leftover movie (`App.recoverRecordings`).
 - `ocr.swift` — Vision text recognition (Swift API on macOS 15+, legacy on 13–14) + QR fallback. On macOS 26+ the document reader (`RecognizeDocumentsRequest`) gives only geometry: a table comes out one row per line, cells joined by tabs; one-line label/value pairs side by side are one line joined by a tab; the characters and every other line stay the line reader's (section «tables and columns»).
@@ -24,6 +25,7 @@ A windowless edition with the same function, every setting a `pixlift-cli` comma
 
 - `./build` — builds ad-hoc signed `Pixlift.app` (`-target arm64-apple-macos13.0`). Works with Xcode Command Line Tools alone (falls back to `iconutil`). Full Xcode is used for `Assets.car` (required when `SIGN_ID` is set).
 - `./test docs/icon.png` — runs Pixlift's names, clipboard, destinations, sweep, portion, fallback, audio-mix, QR and tables tests (after `./build`, which fetches Sparkle).
+- `./test docs/icon.png` — runs Pixlift's names, clipboard, destinations, sweep, crop, fallback, audio-mix, QR and tables tests (after `./build`, which fetches Sparkle).
 
 ## Invariants
 
