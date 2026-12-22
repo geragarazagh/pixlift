@@ -358,6 +358,7 @@ final class AppIconView: NSImageView {
         loginSwitch.target = self; loginSwitch.action = #selector(loginChanged)
         loginSwitch.refusesFirstResponder = true
         loginSwitch.setAccessibilityLabel(L("Open at Login"))
+        loginSwitch.isEnabled = false   // until macOS has said how it stands (refreshLogin)
         v.addSubview(loginSwitch)
 
         // The repository's address comes from Info.plist (GitHubURL, written by ./build from the app's name).
@@ -421,8 +422,22 @@ final class AppIconView: NSImageView {
                 b.attributedTitle = NSAttributedString(string: b.title, attributes: [.foregroundColor: NSColor.disabledControlTextColor, .font: b.font as Any])
             }
         }
-        loginSwitch.state = login.status == .enabled ? .on : .off
+        refreshLogin()
     }
+
+    /// `status` is a synchronous call to smd: on the main thread it held the window up to 7.7 s in a test machine each time
+    /// it showed or became key (stress matrix 2026-11-27). Asked off the main thread; an answer older than the person's
+    /// click is dropped. As in #HEX and OCR.
+    func refreshLogin() {
+        loginAsked += 1
+        let mine = loginAsked
+        let plist = "\(Bundle.main.bundleIdentifier ?? "").login.plist"   // the same agent as `login`, made where it is asked
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let on = SMAppService.agent(plistName: plist).status == .enabled
+            DispatchQueue.main.async { if let self, mine == self.loginAsked { self.loginSwitch.state = on ? .on : .off; self.loginSwitch.isEnabled = true } }
+        }
+    }
+    private var loginAsked = 0
 
     /// A note under a row's label; the label moves up to make room for it.
     func setNote(_ i: Int, _ s: String) {
@@ -432,7 +447,7 @@ final class AppIconView: NSImageView {
         labels[i].frame.origin.y = s.isEmpty ? y + 5 : y + 11
     }
 
-    func windowDidBecomeKey(_ n: Notification) { loginSwitch.state = login.status == .enabled ? .on : .off }
+    func windowDidBecomeKey(_ n: Notification) { refreshLogin() }
     func windowDidResignKey(_ n: Notification) { cancelRecording() }
     func windowWillClose(_ n: Notification) { cancelRecording() }
 
@@ -441,16 +456,21 @@ final class AppIconView: NSImageView {
     }
 
     @objc func loginChanged() {
+        loginAsked += 1
+        let turnedOn = loginSwitch.state == .on
         do {
             if loginSwitch.state == .on {
-                if login.status == .requiresApproval { SMAppService.openSystemSettingsLoginItems() } else { try login.register() }
+                if login.status != .requiresApproval { try login.register() }
             } else {
                 try login.unregister()
             }
         } catch {
             report("\(name): \(L("Open at Login"))", "\(error)")
         }
-        loginSwitch.state = login.status == .enabled ? .on : .off
+        let now = login.status
+        loginSwitch.state = now == .enabled ? .on : .off
+        // Switched off by the person in System Settings before: only there it goes on again.
+        if turnedOn && now == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
 
     // MARK: hot keys
