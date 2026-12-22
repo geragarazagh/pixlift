@@ -46,6 +46,6 @@ If `pixlift-cli --help` lists `keys`, `save`, `login`, `start` and `update`, it 
 
 ## Notes
 
-- `ocr` output: Several files: each result starts with `==> FILE <==`; an unreadable file goes to stderr and the exit code is 1. One line per line of text; on macOS 26 and later a table comes out one row per line with its cells separated by tabs (an empty cell inside a row keeps its tab; trailing empty cells and wholly empty columns are dropped), and a label and its value side by side (a receipt's item and price) are one line joined by a tab.
+- `ocr` output: Several files: each result starts with `==> FILE <==`; an unreadable file goes to stderr and the exit code is 1. One line per line of text, a wrapped paragraph joined into one line (code, terminal text and lists keep their lines); on macOS 26 and later a table comes out one row per line with its cells separated by tabs (an empty cell inside a row keeps its tab; trailing empty cells and wholly empty columns are dropped), and a label and its value side by side (a receipt's item and price) are one line joined by a tab.
 - `screenshot` and `color` require Screen Recording permission for the terminal or host app running the command; `ocr` on local image files needs no Screen Recording permission.
 - Rebuilding from source: clone `https://github.com/geragarazagh/pixlift`, read `AGENTS.md`, edit Swift files, and run `./build` (requires only Xcode Command Line Tools for ad-hoc builds).
