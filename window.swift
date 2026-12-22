@@ -139,7 +139,8 @@ private var onHotKey: ((UInt32) -> Void)?
 /// second alert on the first (stress matrix 2026-11-27: recording toggled 5 times a second, up to 52 s beachballs).
 var reportsOpen = 0   // a counter: report() can be reached again from inside its own modal loop
 
-func report(_ title: String, _ details: String) {
+/// `copy` false: no Copy button, because the clipboard holds the only copy of a capture.
+func report(_ title: String, _ details: String, copy: Bool = true) {
     reportsOpen += 1
     defer { reportsOpen -= 1 }
     NSApp.activate(ignoringOtherApps: true)
@@ -151,7 +152,8 @@ func report(_ title: String, _ details: String) {
     let scroll = NSScrollView(frame: field.frame); scroll.documentView = field; scroll.hasVerticalScroller = true
     a.accessoryView = scroll
     a.addButton(withTitle: "OK")
-    a.addButton(withTitle: L("Copy"))
+    if copy { a.addButton(withTitle: L("Copy")) }
+    a.window.level = .floating   // as the app's other alerts: behind another window it would leave every key dead unseen
     if a.runModal() == .alertSecondButtonReturn {
         NSPasteboard.general.clearContents(); NSPasteboard.general.setString("\(title)\n\(details)", forType: .string)
     }
@@ -227,7 +229,9 @@ final class AppIconView: NSImageView {
             var id = EventHotKeyID()
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
                               MemoryLayout<EventHotKeyID>.size, nil, &id)
-            DispatchQueue.main.async { onHotKey?(id.id) }
+            // Under an alert the press is dropped here, where it arrives: the block below runs only after the alert is
+            // closed (a nested run loop does not drain the main queue; measured 2026-12-22), when nobody expects it any more.
+            if reportsOpen == 0 { DispatchQueue.main.async { onHotKey?(id.id) } }
             return noErr
         }, 1, &specs, nil, nil)
 
