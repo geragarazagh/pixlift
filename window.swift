@@ -29,16 +29,16 @@ func storedShortcut(_ d: UserDefaults, _ id: String, default normal: Shortcut) -
     guard d.object(forKey: "\(id).key") != nil else { return normal }
     let s = Shortcut(key: d.integer(forKey: "\(id).key"), mods: d.integer(forKey: "\(id).mods"))
     guard (0...0x7F).contains(s.key), s.mods >= 0, s.mods & ~(cmdKey | optionKey | controlKey | shiftKey) == 0 else { return normal }
-    return needs(s) == nil || s.mods == cmdKey ? s : normal   // a ⌘ key set before those were refused stays the person's
+    return needs(s) == nil || s.mods == cmdKey ? s : normal   // a ⌘ key set before those were refused stays, with the note on its row
 }
 
 /// Why this cannot be a key for the whole Mac, nil when it can. A plain letter or Shift + letter would stop typing that
-/// letter everywhere (F-keys type nothing); ⌘ with a letter or a digit alone is every app's own: ⌘W pressed here to close
-/// the window took closing windows away from all of them.
+/// letter everywhere (F-keys type nothing); ⌘ alone with any other key is every app's own (⌘C, ⌘⌫, ⌘↩, ⌘←): ⌘W pressed
+/// here to close the window took closing windows away from all of them. ⌘Esc is the default of Cancel Recording.
 func needs(_ s: Shortcut) -> String? {
     if functionKeys[s.key] != nil { return nil }
     if s.mods & (cmdKey | optionKey | controlKey) == 0 { return L("Needs ⌘, ⌥ or ⌃") }
-    if s.mods == cmdKey && namedKeys[s.key] == nil { return L("Needs ⌥, ⌃ or ⇧ too") }
+    if s.mods == cmdKey && s.key != kVK_Escape { return L("Needs ⌥, ⌃ or ⇧ too") }
     return nil
 }
 
@@ -145,15 +145,33 @@ func registrable(_ s: Shortcut) -> Bool {
 // Carbon's handler is a C function and can capture nothing.
 private var onHotKey: ((UInt32) -> Void)?
 
-/// Above 0 while report()'s alert is open: the app's keys do nothing then, as with its own alerts (App.alertOpen). Without it
-/// a key pressed under an error alert ran its action inside the alert's modal loop, and a failing action stacked a
-/// second alert on the first (stress matrix 2026-11-27: recording toggled 5 times a second, up to 52 s beachballs).
-var reportsOpen = 0   // a counter: report() can be reached again from inside its own modal loop
+/// Above 0 while an alert is open: nothing new starts then (App.alertOpen). Without it a key pressed under an error alert
+/// ran its action inside the alert's modal loop, and a failing action stacked a second alert on the first (stress matrix
+/// 2026-11-27: recording toggled 5 times a second, up to 52 s beachballs). A running recording can still be stopped.
+var reportsOpen = 0
+/// Of these, alerts run inside a block of the main queue or a main-actor task (App.alert, whose answer the task waits for).
+/// Their nested run loop does not drain the main queue (measured 2026-12-22), so what arrives meanwhile would run after.
+var blockingAlerts = 0
 
+private var reports: [(title: String, details: String, copy: Bool)] = []
+private var showingReports = false
+
+/// Tells the person, one alert after another, without holding up the caller: from the run loop itself, not from the
+/// caller's task, or every other task (a recording that starts or ends, a command over the socket) waited for the click.
 /// `copy` false: no Copy button, because the clipboard holds the only copy of a capture.
 func report(_ title: String, _ details: String, copy: Bool = true) {
-    reportsOpen += 1
-    defer { reportsOpen -= 1 }
+    reports.append((title, details, copy))
+    guard !showingReports else { return }
+    showingReports = true
+    reportsOpen += 1   // from now: the next key must not start what fails again
+    RunLoop.main.perform(inModes: [.common]) {
+        while !reports.isEmpty { let r = reports.removeFirst(); showReport(r.title, r.details, copy: r.copy) }
+        showingReports = false
+        reportsOpen -= 1
+    }
+}
+
+private func showReport(_ title: String, _ details: String, copy: Bool) {
     NSApp.activate(ignoringOtherApps: true)
     let a = NSAlert()
     a.messageText = title
@@ -240,9 +258,9 @@ final class AppIconView: NSImageView {
             var id = EventHotKeyID()
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil,
                               MemoryLayout<EventHotKeyID>.size, nil, &id)
-            // Under an alert the press is dropped here, where it arrives: the block below runs only after the alert is
-            // closed (a nested run loop does not drain the main queue; measured 2026-12-22), when nobody expects it any more.
-            if reportsOpen == 0 { DispatchQueue.main.async { onHotKey?(id.id) } }
+            // Under such an alert the press is dropped here, where it arrives: the block would run once the alert is closed,
+            // when nobody expects it any more.
+            if blockingAlerts == 0 { DispatchQueue.main.async { onHotKey?(id.id) } }
             return noErr
         }, 1, &specs, nil, nil)
 
@@ -391,7 +409,7 @@ final class AppIconView: NSImageView {
 
     func refresh() {
         (extra as? DestinationsView)?.refresh()
-        for i in rows.indices { setNote(i, holder[i].map { String(format: L("Used by %@"), $0) } ?? (failed[i] ? L("This shortcut can’t be used") : "")) }
+        for i in rows.indices { setNote(i, holder[i].map { String(format: L("Used by %@"), $0) } ?? (failed[i] ? L("This shortcut can’t be used") : needs(shortcuts[i]) ?? "")) }
         for (i, b) in buttons.enumerated() {
             b.state = .off
             b.title = recordingRow == i ? L("Press a shortcut") : (hotKeys[i] == nil && holder[i] == nil && !rows[i].onlyWhileRecording ? L("None") : title(shortcuts[i]))
@@ -409,11 +427,6 @@ final class AppIconView: NSImageView {
     /// A note under a row's label; the label moves up to make room for it.
     func setNote(_ i: Int, _ s: String) {
         guard i < notes.count else { return }
-        // Said too: a refused key is only shown, and with VoiceOver it looked as if it had been taken.
-        if !s.isEmpty && notes[i].stringValue != s && panel.isVisible {
-            NSAccessibility.post(element: panel, notification: .announcementRequested,
-                                 userInfo: [.announcement: "\(rows[i].label): \(s)", .priority: NSAccessibilityPriorityLevel.high.rawValue])
-        }
         notes[i].stringValue = s
         let y = rowsY + CGFloat(rows.count - 1 - i) * Self.rowH
         labels[i].frame.origin.y = s.isEmpty ? y + 5 : y + 11
@@ -513,16 +526,23 @@ final class AppIconView: NSImageView {
         return nil
     }
 
+    /// Shown and said: with VoiceOver a refused key looked as if it had been taken.
+    private func refuse(_ i: Int, _ why: String) {
+        setNote(i, why)
+        NSAccessibility.post(element: panel, notification: .announcementRequested,
+                             userInfo: [.announcement: "\(rows[i].label): \(why)", .priority: NSAccessibilityPriorityLevel.high.rawValue])
+    }
+
     func record(_ i: Int, _ new: Shortcut) {
-        if let why = needs(new) { setNote(i, why); return }
-        if shortcuts.indices.contains(where: { $0 != i && shortcuts[$0] == new }) { setNote(i, L("Already in use")); return }
-        if takenByMacOS(new) { setNote(i, L("Conflicts with macOS")); return }
+        if let why = needs(new) { refuse(i, why); return }
+        if shortcuts.indices.contains(where: { $0 != i && shortcuts[$0] == new }) { refuse(i, L("Already in use")); return }
+        if takenByMacOS(new) { refuse(i, L("Conflicts with macOS")); return }
         let old = shortcuts[i]
         shortcuts[i] = new
         register(i)
         // A row off until a recording runs is tried for a moment, as macOS would take it then.
         if !recording && rows[i].onlyWhileRecording { failed[i] = !registrable(new) }
-        if failed[i] { shortcuts[i] = old; failed[i] = false; setNote(i, L("This shortcut can’t be used")); return }
+        if failed[i] { shortcuts[i] = old; failed[i] = false; refuse(i, L("This shortcut can’t be used")); return }
         UserDefaults.standard.set(new.key, forKey: "\(rows[i].id).key")   // nosemgrep (a shortcut key code in the app's own defaults, not a secret)
         UserDefaults.standard.set(new.mods, forKey: "\(rows[i].id).mods")
         recordingRow = nil

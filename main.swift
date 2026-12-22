@@ -43,9 +43,19 @@ let commandLine = !answersForItself()
 let pasteboard = commandLine && args.count > 2 && args[1] == "--pasteboard" ? NSPasteboard(name: .init(args[2])) : .general
 
 // One copy: with two every key acts twice, and the second takes the control socket from the first.
+// The one that began first stays, and shows its window, as when it is opened again.
 if pasteboard == .general, let id = Bundle.main.bundleIdentifier,
-   NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: { $0.processIdentifier != getpid() && !$0.isTerminated }) {
+   let first = NSRunningApplication.runningApplications(withBundleIdentifier: id).first(where: { a in
+       !a.isTerminated && a.processIdentifier != getpid()
+           && (a.launchDate ?? .distantPast, a.processIdentifier) < (NSRunningApplication.current.launchDate ?? .distantFuture, getpid())
+   }) {
     FileHandle.standardError.write(Data("Pixlift is already running.\n".utf8))
+    if !commandLine, let app = first.bundleURL {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        p.arguments = [app.path]
+        try? p.run(); p.waitUntilExit()
+    }
     exit(1)
 }
 
