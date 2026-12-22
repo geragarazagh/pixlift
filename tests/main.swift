@@ -460,7 +460,7 @@ case "cut":
     Task.detached {
         let ended = DispatchSemaphore(value: 0)
         let mov = small.appendingPathComponent("pixlift-cut.mov")
-        let r = Recorder(file: mov) { ended.signal() }
+        let r = Recorder(file: mov) { _ in ended.signal() }
         do {
             try await r.start(display: CGMainDisplayID())
             let byItself = await withCheckedContinuation { c in DispatchQueue.global().async { c.resume(returning: ended.wait(timeout: .now() + 240) == .success) } }

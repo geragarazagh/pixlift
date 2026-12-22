@@ -61,13 +61,15 @@ enum Action: CaseIterable {
     }
 
     private var recordingState: RecordingState = .idle {
-        didSet { publishRecordingState() }
+        didSet { publishRecordingState(); keepAwake() }
     }
+    private var awake: NSObjectProtocol?
     private var lastBroadcastRecording = false
     private var controlServer: ControlServer?
     private let enableControlServer: Bool
     private var recordingGeneration: UInt64 = 0
     private var systemStoppedGeneration: UInt64 = 0
+    private var systemStopReason: String?   // why, when macOS ended it while it was still starting
     private var cancelledGeneration: UInt64 = 0
     private var terminating = false
     var window: AppWindow?
@@ -98,6 +100,18 @@ enum Action: CaseIterable {
         controlServer?.setRecording(active)
         if enableControlServer {
             RecordingIPC.broadcast(recording: active)
+        }
+    }
+
+    /// While a recording runs, and until its file is delivered, the Mac and its display do not go to sleep for want of
+    /// input: a long recording of something watched, not touched, would otherwise end or go black. Closing the lid,
+    /// Sleep in the Apple menu and a flat battery still do what they do.
+    private func keepAwake() {
+        if case .idle = recordingState {
+            if let awake { ProcessInfo.processInfo.endActivity(awake) }
+            awake = nil
+        } else if awake == nil {
+            awake = ProcessInfo.processInfo.beginActivity(options: [.userInitiated, .idleDisplaySleepDisabled], reason: "Recording the screen")
         }
     }
 
@@ -323,13 +337,14 @@ enum Action: CaseIterable {
         let display = displayUnderPointer()
         let temp = MovieFile.temporary()
         let started = Date()
-        let recorder = Recorder(file: temp) { [weak self] in
-            Task { @MainActor in self?.handleSystemStop(generation: generation) }
+        systemStopReason = nil
+        let recorder = Recorder(file: temp) { [weak self] reason in
+            Task { @MainActor in self?.handleSystemStop(generation: generation, reason: reason) }
         }
         do {
             let endedEarly = try await recorder.start(display: display.id, maxFPS: display.maxFPS, microphoneID: micID)
             if endedEarly || terminating || systemStoppedGeneration == generation || cancelledGeneration == generation {
-                let stopTask = beginStopping(recorder, started: started, keep: cancelledGeneration != generation)
+                let stopTask = beginStopping(recorder, started: started, keep: cancelledGeneration != generation, ended: systemStopReason)
                 await stopTask.value
             } else {
                 recordingState = .recording(recorder: recorder, started: started, generation: generation)
@@ -357,12 +372,13 @@ enum Action: CaseIterable {
         }
     }
 
-    private func handleSystemStop(generation: UInt64) {
+    private func handleSystemStop(generation: UInt64, reason: String?) {
         switch recordingState {
         case .starting(let current, _) where current == generation:
             systemStoppedGeneration = generation
+            systemStopReason = reason
         case .recording(let r, let started, let current) where current == generation:
-            beginStopping(r, started: started)
+            beginStopping(r, started: started, ended: reason)
         default:
             break
         }
@@ -397,14 +413,15 @@ enum Action: CaseIterable {
         }
     }
 
+    /// `ended`: macOS ended the recording, for this reason, and not the person.
     @discardableResult
-    private func beginStopping(_ recorder: Recorder, started: Date, keep: Bool = true) -> Task<Void, Never> {
-        let task = Task { await self.finishRecording(recorder, started: started, keep: keep) }
+    private func beginStopping(_ recorder: Recorder, started: Date, keep: Bool = true, ended: String? = nil) -> Task<Void, Never> {
+        let task = Task { await self.finishRecording(recorder, started: started, keep: keep, ended: ended) }
         recordingState = .stopping(task: task)
         return task
     }
 
-    private func finishRecording(_ recorder: Recorder, started: Date, keep: Bool) async {
+    private func finishRecording(_ recorder: Recorder, started: Date, keep: Bool, ended: String?) async {
         defer { recordingState = .idle }
         do {
             guard keep else {
@@ -436,7 +453,15 @@ enum Action: CaseIterable {
                 if !terminating { report("\(appName): \(L("The recording was not saved"))", "\(error)\n\(file.path)") }
                 return
             }
-            if let cut, !terminating { report("\(appName): \(L("The recording was cut short"))", "\(cut)") }
+            // What the person can't see in the file until it is too late to record again.
+            guard !terminating else { return }
+            if let cut {
+                report("\(appName): \(L("The recording was cut short"))", "\(cut)")
+            } else if let ended {
+                report("\(appName): \(L("The recording was cut short"))", "\(L("macOS ended it:")) \(ended)")
+            } else if recorder.endedWithoutMicrophone {
+                report("\(appName): \(L("The microphone was disconnected"))", L("The rest of the recording has the Mac’s sound only."))
+            }
         } catch {
             try? FileManager.default.removeItem(at: recorder.file)
             try? FileManager.default.removeItem(at: recorder.file.deletingPathExtension().appendingPathExtension("mp4"))
