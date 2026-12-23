@@ -49,9 +49,10 @@ struct Row {
     let action: () -> Void
     let onlyWhileRecording: Bool   // registered only while a recording runs (Cancel Recording's ⌘Esc)
     let tip: String?               // the row's tooltip
-    init(id: String = "", label: String, defaultShortcut: Shortcut, onlyWhileRecording: Bool = false, tip: String? = nil, action: @escaping () -> Void) {
+    let quiet: (() -> Void)?       // what the key does with ⇧ added
+    init(id: String = "", label: String, defaultShortcut: Shortcut, onlyWhileRecording: Bool = false, tip: String? = nil, quiet: (() -> Void)? = nil, action: @escaping () -> Void) {
         self.id = id.isEmpty ? label : id; self.label = label; self.defaultShortcut = defaultShortcut
-        self.onlyWhileRecording = onlyWhileRecording; self.tip = tip; self.action = action
+        self.onlyWhileRecording = onlyWhileRecording; self.tip = tip; self.quiet = quiet; self.action = action
     }
 }
 
@@ -208,6 +209,8 @@ final class AppIconView: NSImageView {
     let rows: [Row]
     var shortcuts: [Shortcut]
     var hotKeys: [EventHotKeyRef?]
+    private var quietKeys: [EventHotKeyRef] = []   // the rows' keys with ⇧ added (Row.quiet), their ids from quietID
+    private static let quietID = 100
     var holder: [String?]          // a sibling app holding the row's key
     var failed: [Bool]             // the row's key was refused
     var recordingRow: Int?         // the row whose key is being recorded
@@ -247,7 +250,9 @@ final class AppIconView: NSImageView {
         super.init()
 
         onHotKey = { [weak self] n in
-            guard let self, n >= 1, Int(n) <= self.rows.count, self.recordingRow == nil else { return }
+            guard let self, n >= 1, self.recordingRow == nil else { return }
+            if Int(n) > Self.quietID { self.rows[Int(n) - Self.quietID - 1].quiet?(); return }
+            guard Int(n) <= self.rows.count else { return }
             let i = Int(n) - 1
             // Cancel Recording: the press is another app's when that app's recording started later (order.swift).
             if self.rows[i].onlyWhileRecording && !RecordingOrder.shared.isLatest(key: self.shortcuts[i].key, mods: self.shortcuts[i].mods) { return }
@@ -475,7 +480,21 @@ final class AppIconView: NSImageView {
 
     // MARK: hot keys
 
+    /// The keys with ⇧: only beside a key that works, and never one that another row has.
+    private func registerQuiet() {
+        for k in quietKeys { UnregisterEventHotKey(k) }
+        quietKeys = []
+        for i in rows.indices where rows[i].quiet != nil && hotKeys[i] != nil && shortcuts[i].mods & shiftKey == 0 {
+            let s = Shortcut(key: shortcuts[i].key, mods: shortcuts[i].mods | shiftKey)
+            guard !shortcuts.contains(s), heldBySibling(s) == nil else { continue }
+            var ref: EventHotKeyRef?
+            RegisterEventHotKey(UInt32(s.key), UInt32(s.mods), EventHotKeyID(signature: OSType(0x4B45_5931), id: UInt32(Self.quietID + i + 1)), GetApplicationEventTarget(), 0, &ref)
+            if let ref { quietKeys.append(ref) }
+        }
+    }
+
     func register(_ i: Int) {
+        defer { registerQuiet() }
         unregister(i)
         guard recording || !rows[i].onlyWhileRecording else { holder[i] = nil; failed[i] = false; announceCancel(i); return }
         holder[i] = heldBySibling(shortcuts[i])
@@ -514,6 +533,7 @@ final class AppIconView: NSImageView {
     func startRecording(_ i: Int) {
         recordingRow = i
         unregister(i)
+        registerQuiet()
         refresh()
     }
 
