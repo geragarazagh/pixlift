@@ -209,7 +209,7 @@ final class AppIconView: NSImageView {
     let rows: [Row]
     var shortcuts: [Shortcut]
     var hotKeys: [EventHotKeyRef?]
-    private var quietKeys: [EventHotKeyRef] = []   // the rows' keys with ⇧ added (Row.quiet), their ids from quietID
+    private var quietKeys: [Int: EventHotKeyRef] = [:]   // the rows' keys with ⇧ added (Row.quiet), by row; their ids from quietID
     private static let quietID = 100
     var holder: [String?]          // a sibling app holding the row's key
     var failed: [Bool]             // the row's key was refused
@@ -421,7 +421,9 @@ final class AppIconView: NSImageView {
             b.title = recordingRow == i ? L("Press a shortcut") : (hotKeys[i] == nil && holder[i] == nil && !rows[i].onlyWhileRecording ? L("None") : title(shortcuts[i]))
             b.state = recordingRow == i ? .on : .off
             b.setAccessibilityLabel("\(rows[i].label), \(b.title)")   // the key alone does not say what it does
-            b.setAccessibilityHelp(rows[i].tip)
+            let tip = rows[i].quiet == nil || quietKeys[i] != nil ? rows[i].tip : nil   // ⇧ is offered only where it works
+            b.toolTip = tip; labels[i].toolTip = tip
+            b.setAccessibilityHelp(tip)
             // A key another app holds is shown, greyed: it works again when that app quits.
             if holder[i] != nil && recordingRow != i {
                 b.attributedTitle = NSAttributedString(string: b.title, attributes: [.foregroundColor: NSColor.disabledControlTextColor, .font: b.font as Any])
@@ -482,14 +484,15 @@ final class AppIconView: NSImageView {
 
     /// The keys with ⇧: only beside a key that works, and never one that another row has.
     private func registerQuiet() {
-        for k in quietKeys { UnregisterEventHotKey(k) }
-        quietKeys = []
+        for k in quietKeys.values { UnregisterEventHotKey(k) }
+        quietKeys = [:]
+        guard recordingRow == nil else { return }   // a key being recorded may be one of these: registered, it would not arrive
         for i in rows.indices where rows[i].quiet != nil && hotKeys[i] != nil && shortcuts[i].mods & shiftKey == 0 {
             let s = Shortcut(key: shortcuts[i].key, mods: shortcuts[i].mods | shiftKey)
-            guard !shortcuts.contains(s), heldBySibling(s) == nil else { continue }
+            guard !shortcuts.contains(s), heldBySibling(s) == nil, !takenByMacOS(s) else { continue }
             var ref: EventHotKeyRef?
             RegisterEventHotKey(UInt32(s.key), UInt32(s.mods), EventHotKeyID(signature: OSType(0x4B45_5931), id: UInt32(Self.quietID + i + 1)), GetApplicationEventTarget(), 0, &ref)
-            if let ref { quietKeys.append(ref) }
+            if let ref { quietKeys[i] = ref }
         }
     }
 
@@ -586,6 +589,7 @@ final class AppIconView: NSImageView {
         UserDefaults.standard.set(new.key, forKey: "\(rows[i].id).key")   // nosemgrep (a shortcut key code in the app's own defaults, not a secret)
         UserDefaults.standard.set(new.mods, forKey: "\(rows[i].id).mods")
         recordingRow = nil
+        registerQuiet()
         refresh()
     }
 }
