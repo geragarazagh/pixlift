@@ -223,7 +223,8 @@ private func runScreenshot(_ args: [String], usage: String) -> Never {
     case "--file", "ocr", "screenshot", "color", "status":
         break
     default:
-        if named || (cmd.hasPrefix("--") && !guiFlags.contains(cmd)) { pixFail(usage) }
+        // macOS passes the app only flags: a word is a mistyped command, also through the app's full path.
+        if named || !cmd.hasPrefix("-") || (cmd.hasPrefix("--") && !guiFlags.contains(cmd)) { pixFail(usage) }
         return false
     }
 
