@@ -220,7 +220,13 @@ enum Action: CaseIterable {
     private func quitWhenDelivered() {
         terminating = true
         quitWaits = delivering > 0 || readingText > 0
-        if !quitWaits { NSApp.reply(toApplicationShouldTerminate: true) }
+        if !quitWaits { return NSApp.reply(toApplicationShouldTerminate: true) }
+        // For a text no longer than this: a reading that does not end held up a logout.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+            guard let self, self.quitWaits, self.delivering == 0 else { return }
+            self.quitWaits = false
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
     }
     private var shots = 0, lastShot = (count: -1, shot: 0)   // the last screenshot that went to the clipboard
 
@@ -353,7 +359,7 @@ enum Action: CaseIterable {
 
     func still(_ kind: Still) {
         if kind == .area, selecting == .area, !alertOpen { return crosshair.pressedAgain(onScreen: onScreen) }
-        guard !alertOpen, !(interactive && kind != .screen), screenAllowed() else { return }
+        guard !alertOpen, !terminating, !(interactive && kind != .screen), screenAllowed() else { return }
         if kind != .screen { interactive = true }
         if kind == .area { selecting = .area }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("pixlift-\(UUID().uuidString).png")
@@ -520,7 +526,7 @@ enum Action: CaseIterable {
             systemStoppedGeneration = generation
             systemStopReason = reason
         case .recording(let r, let started, let current) where current == generation:
-            if reason != nil || r.writerFailed { NSSound.beep() }   // now: the saving may take minutes, and the person thinks it still records
+            if reason != nil { NSSound.beep() }   // now: the saving may take minutes, and the person thinks it still records
             beginStopping(r, started: started, ended: reason)
         default:
             break
@@ -657,7 +663,7 @@ enum Action: CaseIterable {
 
     func text() {
         if selecting == .text, !alertOpen { return crosshair.pressedAgain(onScreen: onScreen) }
-        guard !alertOpen, !interactive, screenAllowed() else { return }
+        guard !alertOpen, !terminating, !interactive, screenAllowed() else { return }
         interactive = true
         selecting = .text
         Task {

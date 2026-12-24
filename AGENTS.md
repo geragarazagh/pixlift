@@ -24,7 +24,8 @@ A windowless edition with the same function, every setting a `pixlift-cli` comma
 ## Build & Test
 
 - `./build` — builds ad-hoc signed `Pixlift.app` (`-target arm64-apple-macos13.0`). Works with Xcode Command Line Tools alone (falls back to `iconutil`). Full Xcode is used for `Assets.car` (required when `SIGN_ID` is set).
-- `./test docs/icon.png` — (`recorder`, eight seconds of a real recording, only in a test machine: `$TMPDIR/pixlift-tests recorder`) off-screen, after `./build` (which fetches Sparkle): what guards pictures and recordings (names, sweep, leftovers, fallback) and the faults that happened (socket, formats, gate, audio mix).
+- `./test docs/icon.png` — off-screen, after `./build` (which fetches Sparkle): what guards pictures and recordings (names, sweep, leftovers, fallback) and the faults that happened (socket, formats, gate, audio mix).
+- `$TMPDIR/pixlift-tests recorder` — records the screen for eight seconds and compares the length of picture and sound; not in `./test`: only in a test machine, with Screen Recording allowed.
 - A recording is written in `~/Library/Application Support/Pixlift/Recordings` (macOS empties the temporary folder when it starts); one that no folder takes ends in `~/Movies`.
 
 ## Invariants
