@@ -208,7 +208,6 @@ final class AppIconView: NSImageView {
 
 @MainActor final class AppWindow: NSObject, NSWindowDelegate {
     let name: String
-    let login: SMAppService
     let rows: [Row]
     var shortcuts: [Shortcut]
     var hotKeys: [EventHotKeyRef?]
@@ -238,8 +237,6 @@ final class AppIconView: NSImageView {
         self.rows = rows
         self.extra = extra
         rowsY = 96 + (extra.map { $0.frame.height } ?? 0)
-        let id = Bundle.main.bundleIdentifier ?? ""
-        login = SMAppService.agent(plistName: "\(id).login.plist")
         let d = UserDefaults.standard
         shortcuts = rows.map { r in
             storedShortcut(d, r.id, default: r.defaultShortcut)
@@ -439,12 +436,13 @@ final class AppIconView: NSImageView {
     /// it showed or became key (stress matrix 2026-11-27). Asked off the main thread; an answer older than the person's
     /// click is dropped. As in #HEX and OCR.
     func refreshLogin() {
+        if loginChanging { return }
         loginAsked += 1
         let mine = loginAsked
-        let plist = "\(Bundle.main.bundleIdentifier ?? "").login.plist"   // the same agent as `login`, made where it is asked
+        let plist = "\(Bundle.main.bundleIdentifier ?? "").login.plist"
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let on = SMAppService.agent(plistName: plist).status == .enabled
-            DispatchQueue.main.async { if let self, mine == self.loginAsked { self.loginSwitch.state = on ? .on : .off; self.loginSwitch.isEnabled = true } }
+            DispatchQueue.main.async { if let self, mine == self.loginAsked, !self.loginChanging { self.loginSwitch.state = on ? .on : .off; self.loginSwitch.isEnabled = true } }
         }
     }
     private var loginAsked = 0
@@ -466,22 +464,34 @@ final class AppIconView: NSImageView {
     }
 
     @objc func loginChanged() {
-        loginAsked += 1
-        let turnedOn = loginSwitch.state == .on
-        do {
-            if loginSwitch.state == .on {
-                if login.status != .requiresApproval { try login.register() }
-            } else {
-                try login.unregister()
+        // Off the main thread, as refreshLogin asks: each of these calls waits for smd, seconds on a busy Mac.
+        loginChanging = true
+        loginAsked += 1   // a question asked before the click may be answered after it is carried out
+        loginSwitch.isEnabled = false
+        let on = loginSwitch.state == .on, plist = "\(Bundle.main.bundleIdentifier ?? "").login.plist"
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let login = SMAppService.agent(plistName: plist)
+            var failed: String?
+            do {
+                if on {
+                    if login.status != .requiresApproval { try login.register() }
+                } else {
+                    try login.unregister()
+                }
+            } catch { failed = "\(error)" }
+            let now = login.status, problem = failed
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.loginChanging = false
+                self.loginSwitch.state = now == .enabled ? .on : .off
+                self.loginSwitch.isEnabled = true
+                if let problem { report("\(self.name): \(L("Open at Login"))", problem) }
+                // Switched off by the person in System Settings before: only there it goes on again.
+                if on && now == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
             }
-        } catch {
-            report("\(name): \(L("Open at Login"))", "\(error)")
         }
-        let now = login.status
-        loginSwitch.state = now == .enabled ? .on : .off
-        // Switched off by the person in System Settings before: only there it goes on again.
-        if turnedOn && now == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
+    private var loginChanging = false   // a click is being carried out: it says how the switch stands when it is done
 
     // MARK: hot keys
 
