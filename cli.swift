@@ -160,6 +160,8 @@ private func runScreenshot(_ args: [String], usage: String) -> Never {
     let d = Destinations(pixDefaults)
     let shot = d.get(.shot), video = d.get(.video)
     let recording = running ? RecordingIPC.state() : false
+    // Pixlift's own permissions, asked of it: they decide whether its keys work.
+    let access = running ? RecordingIPC.access() : [:], saving = access["saving"] == true
     // This terminal's own: they decide whether `screenshot` and `color` work here, and say nothing of Pixlift's.
     let screenAccess = CGPreflightScreenCaptureAccess()
     let micStatus = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
@@ -175,13 +177,19 @@ private func runScreenshot(_ args: [String], usage: String) -> Never {
             "recording": recording.map { $0 as Any } ?? NSNull(),
             "screenAccess": screenAccess,
             "microphoneAccess": micStatus,
+            "pixliftScreenAccess": access["screen"].map { $0 as Any } ?? NSNull(),
+            "pixliftMicrophoneAccess": access["microphone"].map { $0 as Any } ?? NSNull(),
+            "savingRecording": saving,
             "screenshots": destDict(shot),
             "recordings": destDict(video),
         ])
     }
     print("version: \(version)")
     print("running: \(running ? "yes" : "no")")
-    print("recording: \(recording.map { $0 ? "yes" : "no" } ?? "unknown")")
+    print("recording: \(saving ? "no, saving it" : recording.map { $0 ? "yes" : "no" } ?? "unknown")")
+    // Not allowed: said; allowed, or an older Pixlift that cannot say: nothing.
+    if access["screen"] == false { print("Pixlift is not allowed to record the screen: System Settings > Privacy & Security > Screen & System Audio Recording") }
+    if access["microphone"] == false { print("Pixlift is not allowed to use the microphone: System Settings > Privacy & Security > Microphone") }
     print("screenshots: saveTo=\(shot.place.rawValue) clipboard=\(shot.clipboard ? "yes" : "no")\(shot.folder.map { " folder=\($0)" } ?? "")")
     print("recordings: saveTo=\(video.place.rawValue) clipboard=\(video.clipboard ? "yes" : "no")\(video.folder.map { " folder=\($0)" } ?? "")")
     exit(0)

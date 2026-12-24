@@ -415,7 +415,7 @@ final class AppIconView: NSImageView {
 
     func refresh() {
         (extra as? DestinationsView)?.refresh()
-        for i in rows.indices { setNote(i, holder[i].map { String(format: L("Used by %@"), $0) } ?? (failed[i] ? L("This shortcut can’t be used") : needs(shortcuts[i]) ?? "")) }
+        for i in rows.indices { setNote(i, holder[i].map { String(format: L("Used by %@"), $0) } ?? (failed[i] ? L("This shortcut can’t be used") : needs(shortcuts[i]) ?? (!rows[i].onlyWhileRecording && takenByMacOS(shortcuts[i]) ? L("Conflicts with macOS") : ""))) }
         for (i, b) in buttons.enumerated() {
             b.state = .off
             b.title = recordingRow == i ? L("Press a shortcut") : (hotKeys[i] == nil && holder[i] == nil && !rows[i].onlyWhileRecording ? L("None") : title(shortcuts[i]))
