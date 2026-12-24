@@ -205,11 +205,23 @@ enum Action: CaseIterable {
         return false
     }
 
+    /// Screenshots being taken, or on their way to their folder and the clipboard. A quit waits for those taken (a crosshair
+    /// still up is let go: it would wait for a click).
+    private var delivering = 0 {
+        didSet {
+            guard delivering == 0 else { return }
+            if quitWaits { quitWaits = false; NSApp.reply(toApplicationShouldTerminate: true) }
+        }
+    }
+    private var quitWaits = false
+
     // Quit while recording: the file is finished and delivered first.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         switch recordingState {
         case .idle:
-            return .terminateNow
+            guard delivering > 0, !interactive else { return .terminateNow }
+            quitWaits = true
+            return .terminateLater
         case .recording(let r, let started, _):
             terminating = true
             let task = beginStopping(r, started: started)
@@ -336,7 +348,9 @@ enum Action: CaseIterable {
         if kind != .screen { interactive = true }
         if kind == .area { selecting = .area }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("pixlift-\(UUID().uuidString).png")
+        delivering += 1   // from here on the picture is somewhere on its way
         Task {
+            defer { delivering -= 1 }
             let taken = kind == .area ? await crosshair.select(kind.arguments, to: temp) : await screencapture(kind.arguments, to: temp)
             if kind != .screen { interactive = false; selecting = nil }
             guard taken else {
@@ -347,12 +361,14 @@ enum Action: CaseIterable {
             // Bound for another disk it is copied there off the main thread, as a recording is: a slow one held every key.
             let date = Date()
             var near: URL?, refused: Error?
+            let before = clipboard.pasteboard.changeCount
             if let (folder, _) = destinations.folder(.shot) {
-                do { near = try await MovieFile.bring(temp, to: folder) } catch { refused = error }
+                do { near = try await MovieFile.bring(temp, to: folder, noted: false) } catch { refused = error }
             }
+            let copying = near == nil || clipboard.pasteboard.changeCount == before
             defer { if near != nil { try? FileManager.default.removeItem(at: temp) } }
             do {
-                try place(near ?? temp, .shot, date: date, ext: "png", refused: refused)
+                try place(near ?? temp, .shot, date: date, ext: "png", refused: refused, copying: copying)
                 if !isRecording { AudioServicesPlaySystemSound(shutter) }
             } catch {
                 try? FileManager.default.removeItem(at: near ?? temp)
@@ -363,8 +379,8 @@ enum Action: CaseIterable {
 
     /// Saves and copies a finished capture as its kind's settings say (deliverCapture in destinations.swift: a folder
     /// that is gone or refuses the file falls back to the Desktop, then to the clipboard) and says what went wrong.
-    func place(_ temp: URL, _ kind: Kind, date: Date, ext: String, refused: Error? = nil) throws {
-        let d = try deliverCapture(temp, kind, date: date, ext: ext, settings: destinations, clipboard: clipboard, files: clipboardFiles, refused: refused)
+    func place(_ temp: URL, _ kind: Kind, date: Date, ext: String, refused: Error? = nil, copying: Bool = true) throws {
+        let d = try deliverCapture(temp, kind, date: date, ext: ext, settings: destinations, clipboard: clipboard, files: clipboardFiles, refused: refused, copying: copying)
         clipboardFiles.sweep()
         // A screenshot that is only on the clipboard: no Copy button, it would replace it.
         if let p = d.problem { report("\(appName): \(p.title)", p.details, copy: d.file != nil) }
@@ -492,7 +508,7 @@ enum Action: CaseIterable {
         }
     }
 
-    /// A recording cut short (Pixlift crashed or was killed) left its movie in the temporary folder, playable up to its
+    /// A recording cut short (Pixlift crashed or was killed) left its movie in Pixlift's Recordings folder, playable up to its
     /// last 10-second fragment (MovieFile). At the next launch, it is delivered as MP4 under the time it started: to the recordings folder, or the Desktop when that folder is
     /// gone or recordings are not saved to one; never to the clipboard, which the person may be using by then. A movie
     /// with nothing readable in it is deleted when it is small (killed before its first fragment), else put in the Trash.
@@ -514,7 +530,7 @@ enum Action: CaseIterable {
                 if ext == "mov", let mp4 = try? await MovieFile.mp4(from: mov) {
                     file = mp4; ext = "mp4"
                 } else if !(await MovieFile.readable(mov)) {
-                    if MovieFile.dropUnreadable(mov) { lost.append(L("Nothing in it can be played; it is in the Trash:") + " " + mov.lastPathComponent) }
+                    if let where_ = MovieFile.dropUnreadable(mov) { lost.append(where_) }
                     continue
                 }
                 var folder = destinations.folder(.video)?.url ?? desktop, near: URL?
@@ -572,8 +588,8 @@ enum Action: CaseIterable {
                 cut = error
             }
             // Delivered as MP4; a movie that will not convert is delivered as the movie itself rather than lost.
-            let mp4 = try? await MovieFile.mp4(from: recorder.file)
-            let file = mp4 ?? recorder.file
+            var file = recorder.file
+            do { file = try await MovieFile.mp4(from: recorder.file) } catch { notes.append((L("The recording was saved as a QuickTime movie"), error.localizedDescription)) }
             var near: URL?, refused: Error?
             if let (folder, _) = destinations.folder(.video) {
                 do { near = try await MovieFile.bring(file, to: folder) } catch { refused = error }
@@ -601,10 +617,10 @@ enum Action: CaseIterable {
             }
             return notes
         } catch {
-            let trashed = MovieFile.dropUnreadable(recorder.file)
+            let left = MovieFile.dropUnreadable(recorder.file)
             try? FileManager.default.removeItem(at: recorder.file.deletingPathExtension().appendingPathExtension("mp4"))
             if stoppedGeneration == recordingGeneration, (error as NSError).domain == "Pixlift", (error as NSError).code == 3 { return [] }   // `start` and `stop` at once: nothing was recorded, as asked
-            return [(L("The recording was not saved"), "\(error)" + (trashed ? "\n" + L("Nothing in it can be played; it is in the Trash:") + " " + recorder.file.lastPathComponent : ""))]
+            return [(L("The recording was not saved"), "\(error)" + (left.map { "\n" + $0 } ?? ""))]
         }
     }
 
